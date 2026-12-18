@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"io"
 	"net/http"
 	"net/url"
@@ -361,6 +362,7 @@ func newHTTPTransport(spec Spec) (*httpTransport, error) {
 
 func probeHTTPClient() *http.Client {
 	return &http.Client{
+		Transport: logx.Transport(nil),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
@@ -763,6 +765,7 @@ func newStdioTransport(ctx context.Context, spec Spec) (*stdioTransport, error) 
 		return nil, errors.New("the server has no command to run")
 	}
 	cmd := exec.CommandContext(ctx, spec.Command[0], spec.Command[1:]...)
+	logx.Debug("mcp stdio start", "command", spec.Command[0], "args", len(spec.Command)-1)
 	cmd.Env = os.Environ()
 	for key, value := range spec.Env {
 		cmd.Env = append(cmd.Env, key+"="+value)

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Logging:** `--verbose`, `--debug`, `--log-level`, `--log-file` and `SYNCA_LOG`, `SYNCA_DEBUG`, `SYNCA_LOG_FILE` turn on diagnostics on stderr (and an optional 0600 file, rotated at 5 MiB). Stdout and `--json` are unchanged. Secrets are masked. The default level is `warn` and prints nothing new. See README, "Logging and debugging".
+
 ## 0.6.3
 
 - **Hooks:** OpenCode user scope is written. Approved hooks become `~/.config/opencode/plugins/synca-hooks.js` (OpenCode 1.x). `opencode.json` is not edited. Restart OpenCode after a write. A file at that path without the synca marker is left alone. Kiro, Cursor, and project scope are still not written.

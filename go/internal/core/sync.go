@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -436,6 +437,7 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 	var log []string
 	var failures []error
 	failedSkills := map[string]bool{}
+	logx.Info("apply plan", "scope", scope, "cwd", cwd, "actions", len(plan.Actions))
 	skills := ScanSkills(scope, cwd)
 	skillByKey := map[string]*SkillEntry{}
 	for i := range skills {
@@ -544,6 +546,7 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 		}
 		lines, err := apply(a)
 		log = append(log, lines...)
+		logx.Debug("sync action", "kind", a.Kind, "key", a.SkillKey+a.Server, "err", err)
 		if err != nil {
 			subject := a.SkillKey
 			if subject == "" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"io"
 	"net"
 	"net/http"
@@ -56,7 +57,7 @@ func newGitHubReleaseClient(latestURL, token string) *GitHubReleaseClient {
 	}
 	return &GitHubReleaseClient{
 		http: &http.Client{
-			Transport:     transport,
+			Transport:     logx.Transport(transport),
 			CheckRedirect: githubRedirect,
 		},
 		latestURL: latestURL,

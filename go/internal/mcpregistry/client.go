@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"io"
 	"net/http"
 	"net/url"
@@ -68,7 +69,8 @@ func New(version string) *Client {
 		BaseURL: base,
 		Token:   strings.TrimSpace(os.Getenv("MCP_REGISTRY_TOKEN")),
 		HTTP: &http.Client{
-			Timeout: 20 * time.Second,
+			Transport: logx.Transport(nil),
+			Timeout:   20 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("too many redirects")
