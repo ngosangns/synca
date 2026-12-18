@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"os"
 	"path/filepath"
 	"sync"
@@ -201,7 +202,10 @@ func ProbeMcps(scope Scope, cwd string, names []string, timeout time.Duration) (
 		go func() {
 			defer wg.Done()
 			for index := range jobs {
+				t0 := time.Now()
 				outcomes[index] = probeOne(entries[index], timeout)
+				o := outcomes[index]
+				logx.Debug("mcp probe", "key", o.Key, "transport", o.Transport, "ok", o.OK, "skipped", o.Skipped, "elapsed", time.Since(t0).Round(time.Millisecond), "err", o.Error)
 			}
 		}()
 	}

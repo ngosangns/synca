@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"io"
 	"io/fs"
 	"net/http"
@@ -209,7 +210,7 @@ func fetchMcpCatalogURL(raw string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid catalog URL %q: %w", MaskURL(raw), err)
 	}
 	req.Header.Set("User-Agent", "synca/"+Version)
-	client := &http.Client{Timeout: mcpCatalogTimeout}
+	client := &http.Client{Timeout: mcpCatalogTimeout, Transport: logx.Transport(nil)}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

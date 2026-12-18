@@ -8,8 +8,10 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ngosangns/synca/go/internal/core"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"github.com/ngosangns/synca/go/internal/updater"
 )
 
@@ -137,6 +139,29 @@ func jsonCompact(v any) string {
 }
 
 func Run(args []string) error {
+	args, err := configureLogging(args, os.Getenv, os.Stderr)
+	if err != nil {
+		return failUsage(jsonIn(args), err.Error(), "see: synca help")
+	}
+	start := time.Now()
+	logx.Debug("command start", "version", core.Version, "args", logx.Redact(strings.Join(args, " ")), "cwd", workingDir())
+	err = run(args)
+	elapsed := time.Since(start).Round(time.Millisecond)
+	if err != nil {
+		logx.Debug("command failed", "elapsed", elapsed, "exit", ExitCode(err), "err", err)
+	} else {
+		logx.Debug("command done", "elapsed", elapsed)
+	}
+	logx.Close()
+	return err
+}
+
+func workingDir() string {
+	wd, _ := os.Getwd()
+	return wd
+}
+
+func run(args []string) error {
 	if len(args) == 0 {
 		printHelp()
 		return nil
@@ -214,6 +239,12 @@ COMMON FLAGS:
   --dry-run                plan only
   --yes                    confirm a destructive command when stdin is not a TTY
   --on-conflict <policy>   skip|keep-source|keep-target
+
+LOGGING (stderr only; stdout and --json are never touched):
+  --verbose                info logs            (SYNCA_LOG=info)
+  --debug                  debug logs           (SYNCA_DEBUG=1 or SYNCA_LOG=debug)
+  --log-level <level>      off|error|warn|info|debug|trace (SYNCA_LOG)
+  --log-file <path>        also append logs to a file (SYNCA_LOG_FILE)
 `)
 }
 

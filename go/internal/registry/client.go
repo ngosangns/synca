@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"io"
 	"net/http"
 	"net/url"
@@ -79,7 +80,7 @@ func New(version string) *Client {
 		BaseURL:     base,
 		DownloadURL: dl,
 		Token:       token,
-		HTTP:        &http.Client{Timeout: 20 * time.Second},
+		HTTP:        &http.Client{Timeout: 20 * time.Second, Transport: logx.Transport(nil)},
 		UserAgent:   "synca/" + version,
 	}
 }

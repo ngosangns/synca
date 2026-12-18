@@ -358,6 +358,35 @@ synca skill check --json
 
 With `--json`, a failure prints one line on stdout: `{"error":{"code","exit","message","hint"}}`. Without `--json`, stderr stays `synca failed: ...` plus an optional `hint:` line. `sync --on-conflict skip` exits 0 and still lists conflicts. Every `--help` / `-h` exits 0.
 
+## Logging and debugging
+
+synca writes diagnostics to **stderr** and, if you ask, to a file. Stdout and `--json` output are never touched, so `synca ... --json | jq` stays valid with any log level. There is no daemon, so there is no default log file.
+
+| Setting | Flag | Environment | Level |
+| --- | --- | --- | --- |
+| default | | | `warn` |
+| more detail | `--verbose` | `SYNCA_LOG=info` | `info` |
+| debug | `--debug` | `SYNCA_DEBUG=1` or `SYNCA_LOG=debug` | `debug` |
+| explicit | `--log-level <off\|error\|warn\|info\|debug\|trace>` | `SYNCA_LOG=<level>` | as given |
+| log file | `--log-file <path>` | `SYNCA_LOG_FILE=<path>` | copy of stderr |
+
+Precedence: `--log-level`, `--debug`, `--verbose`, then `SYNCA_LOG`, then `SYNCA_DEBUG`. The flags work on any command and anywhere before a bare `--`. The default prints nothing new.
+
+```bash
+synca sync all --debug                       # see each action, git clone and HTTP request
+SYNCA_LOG_FILE=~/.synca/synca.log synca mcp probe --verbose
+tail -f ~/.synca/synca.log
+```
+
+```text
+time=... level=DEBUG msg="command start" pid=20076 version=0.6.3 args="mcp search github --limit 1 --json" cwd=/tmp
+time=... level=DEBUG msg="http request" pid=20076 method=GET host=registry.modelcontextprotocol.io path=/v0.1/servers status=200 elapsed=893ms
+```
+
+Debug logs cover the command line, working directory and duration, every HTTP request (method, host, path, status, time; never the query, headers or body), `git clone` start, result and git's output on failure, each sync action, each MCP probe, and why a GitHub snapshot fell back to `git clone`.
+
+Secrets are masked as `[REDACTED]` before any line is written: `Authorization`/`Bearer` values, URL passwords, `--token`/`--api-key` style arguments, `KEY=value` pairs with TOKEN, SECRET, PASSWORD or KEY in the name, `token=`-style query parameters, well-known token shapes (`ghp_`, `github_pat_`, `sk-`, `xox*`), and any log field named like a token, key, password, cookie or prompt. Run arguments of MCP stdio servers are logged as a count only. The log file is created with mode 0600, and when it passes 5 MiB at start it is moved to `<path>.1` (one backup). Still check a log before you attach it to a public issue.
+
 ## Where things live
 
 ### Scope

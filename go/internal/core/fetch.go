@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"github.com/ngosangns/synca/go/internal/logx"
 	"os"
 	"path"
 	"path/filepath"
@@ -239,6 +240,7 @@ func fetchGitHub(owner, repo, slug string) (*Resolved, error) {
 	defer cancel()
 	tree, err := c.GitHubTree(ctx, owner, repo)
 	if err != nil {
+		logx.Debug("github tree unavailable, falling back to git clone", "repo", owner+"/"+repo, "err", err)
 		return nil, errNoSnapshot
 	}
 	return fetchFromRegistry(c, owner, repo, slug, tree)
