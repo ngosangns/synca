@@ -107,6 +107,10 @@ synca skill check
 synca skill install
 ```
 
+## Debugging
+
+When a command fails or behaves oddly, rerun it with `--debug` (or `SYNCA_DEBUG=1`). Logs go to stderr only; `--json` on stdout is unchanged. `--verbose` is info, `--log-level off|error|warn|info|debug|trace` is explicit, and `--log-file PATH` / `SYNCA_LOG_FILE` also appends to a file (mode 0600, rotated at 5 MiB). Secrets are masked, but read a log before sharing it.
+
 ## Hooks
 
 A hook is a shell command an agent runs on an event. It executes code with the user's permissions, so approval is a person's job. Only `--scope user` is supported.
