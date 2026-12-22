@@ -47,7 +47,7 @@ type DoctorReport struct {
 
 // Doctor compares canonical skills and the MCP hub with each agent.
 // It does not write. Pi and OMP directories are not inspected.
-func Doctor(scope Scope, cwd string) (*DoctorReport, error) {
+func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, error) {
 	if scope == ScopeProject && ProjectRoot(cwd) == "" {
 		return nil, fmt.Errorf("no project root for project scope")
 	}
@@ -130,6 +130,39 @@ func Doctor(scope Scope, cwd string) (*DoctorReport, error) {
 		}
 	}
 	report.MCP = doctorMCP(scope, cwd)
+	if len(filters) > 0 && filters[0] != nil {
+		allowed := func(name string) bool {
+			return name == AgentAgents.String() || agentNameIn(name, filters[0])
+		}
+		drift := report.Drift[:0]
+		for _, item := range report.Drift {
+			if allowed(item.Agent) {
+				drift = append(drift, item)
+			}
+		}
+		report.Drift = drift
+		dangling := report.Dangling[:0]
+		for _, item := range report.Dangling {
+			if allowed(item.Agent) {
+				dangling = append(dangling, item)
+			}
+		}
+		report.Dangling = dangling
+		missing := report.Missing[:0]
+		for _, item := range report.Missing {
+			if allowed(item.Agent) {
+				missing = append(missing, item)
+			}
+		}
+		report.Missing = missing
+		mcp := report.MCP[:0]
+		for _, item := range report.MCP {
+			if allowed(item.Agent) {
+				mcp = append(mcp, item)
+			}
+		}
+		report.MCP = mcp
+	}
 	sort.Slice(report.Drift, func(i, j int) bool {
 		if report.Drift[i].Agent != report.Drift[j].Agent {
 			return report.Drift[i].Agent < report.Drift[j].Agent
@@ -244,4 +277,13 @@ func doctorMCP(scope Scope, cwd string) []McpIssue {
 		return []McpIssue{}
 	}
 	return issues
+}
+
+func agentNameIn(name string, filter []AgentKind) bool {
+	for _, agent := range filter {
+		if agent.String() == name {
+			return true
+		}
+	}
+	return false
 }

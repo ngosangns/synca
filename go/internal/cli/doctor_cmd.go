@@ -8,11 +8,13 @@ import (
 
 func printDoctorHelp() {
 	fmt.Print(`USAGE:
-  synca doctor [--scope user|project] [--cwd <dir>] [--json]
+  synca doctor [--scope user|project] [--cwd <dir>] [--agents <list>] [--json]
 
 Read-only. Reports skill drift (a real agent directory whose content differs
 from canonical), dangling symlinks, missing agent links, and MCP entries that
-differ between the hub and an agent. Exit 0 when clean, 8 when anything differs.
+differ between the hub and an agent. --agents limits findings to those agents;
+hub findings remain visible. Without --agents, macOS app disabled-provider
+preferences are honored when available. Exit 0 when clean, 8 when anything differs.
 `)
 }
 
@@ -23,17 +25,28 @@ func runDoctor(args []string) error {
 	}
 	f := parseFlags(args, commonBool)
 	jsonOut := f.bools["json"]
-	if bad := f.unknownFlag(allow("scope", "cwd", "json", "help")); bad != "" {
+	if bad := f.unknownFlag(allow("scope", "cwd", "agents", "json", "help")); bad != "" {
 		return failUsage(jsonOut, "unknown flag "+quoteArg("--"+bad), "see: synca doctor --help")
 	}
 	if len(f.pos) > 0 {
-		return failUsage(jsonOut, "usage: synca doctor [--scope --cwd --json]", "see: synca doctor --help")
+		return failUsage(jsonOut, "usage: synca doctor [--scope --cwd --agents --json]", "see: synca doctor --help")
 	}
 	scope, err := scopeOf(f)
 	if err != nil {
 		return failUsage(jsonOut, err.Error(), "see: synca doctor --help")
 	}
-	report, err := core.Doctor(scope, cwdOf(f))
+	filter, err := agentsFilter(f)
+	if err != nil {
+		return failUsage(jsonOut, err.Error(), "see: synca doctor --help")
+	}
+	if _, explicit := f.vals["agents"]; explicit {
+		if filter == nil {
+			filter = []core.AgentKind{}
+		}
+	} else {
+		filter = doctorPreference()
+	}
+	report, err := core.Doctor(scope, cwdOf(f), filter)
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}

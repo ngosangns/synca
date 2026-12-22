@@ -166,7 +166,7 @@ synca mcp list|add|remove|search|browse|info|install
 synca hooks list|add|remove|trust|untrust|sync
 synca sync skills|mcp|hooks|all [--dry-run] [--on-conflict skip|keep-source|keep-target] [--key name] [--agents a,b] [--yes] [--strict] [--no-hooks] [--json]
 synca provider clear <name> [--yes] [--dry-run] [--json]
-synca doctor [--scope --cwd --json]
+synca doctor [--scope --cwd --agents --json]
 synca skill install|check [--dest DIR] [--json]
 synca version [--json]
 synca schema [--json] [<command>]

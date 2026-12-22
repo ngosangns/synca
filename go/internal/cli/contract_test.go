@@ -19,7 +19,20 @@ import (
 
 func TestMain(m *testing.M) {
 	stdinIsTerminal = func() bool { return false }
-	os.Exit(m.Run())
+	// Tests must never consult the developer's app preferences.
+	bin, err := os.MkdirTemp("", "synca-test-defaults-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "defaults"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(bin)
+	os.Exit(code)
 }
 
 // stdoutMu serializes tests that swap os.Stdout. Run writes the whole

@@ -90,7 +90,7 @@ synca mcp <list|add|remove|update|probe|search|browse|info|install|export|import
 synca hooks <list|add|remove|trust|untrust|sync> [flags]
 synca sync <skills|mcp|hooks|all> [flags]
 synca provider clear <name> [--scope --cwd --yes --dry-run --json]
-synca doctor [--scope --cwd --json]
+synca doctor [--scope --cwd --agents --json]
 synca skill <install|check> [--dest DIR] [--json]
 synca update [--check] [--json] [--force]
 synca version [--json]
@@ -461,7 +461,7 @@ What it does, all through the CLI:
 - Sync runs a `--dry-run` first and shows the plan; conflicts can be skipped or resolved per entry.
 - Activity panel (command log) and Settings panel: turn agents on or off, delete one agent's data (`provider clear`), check for updates.
 
-Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. The CLI itself reads no config file.
+Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 
 ## Agent skill
 

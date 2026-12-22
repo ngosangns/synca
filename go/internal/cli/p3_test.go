@@ -722,3 +722,46 @@ func mustRead(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+func TestDoctorAgentFilterProjectJSON(t *testing.T) {
+	setHome(t)
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(project, ".synca", "local", "skills", "deploy-spa-workers", "SKILL.md"), "---\nname: deploy-spa-workers\n---\n# Deploy\n")
+	for _, agent := range []string{"cursor", "devin", "grok", "claude", "kiro", "opencode"} {
+		if err := os.MkdirAll(filepath.Join(project, "."+agent, "skills"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := runCLI(t, "sync", "skills", "--scope", "project", "--cwd", project, "--agents", "claude,kiro,opencode", "--yes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(filter string, want []string) {
+		t.Helper()
+		args := []string{"doctor", "--scope", "project", "--cwd", project, "--json"}
+		if filter != "" {
+			args = append(args, "--agents", filter)
+		}
+		out, err := runCLI(t, args...)
+		code, _ := statusOf(t, err)
+		if (len(want) == 0 && code != 0) || (len(want) > 0 && code != 8) {
+			t.Fatalf("filter %q: code %d: %s", filter, code, out)
+		}
+		doc := decodeOne(t, out).(map[string]any)
+		mustValidate(t, "doctor.json", doc)
+		got := []string{}
+		for _, issue := range doc["missing"].([]any) {
+			got = append(got, issue.(map[string]any)["agent"].(string))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("filter %q: got %v want %v: %s", filter, got, want, out)
+		}
+	}
+	check("claude,kiro,opencode", []string{})
+	check("", []string{"cursor", "devin", "grok"})
+	check("grok", []string{"grok"})
+	check("none", []string{})
+}

@@ -274,7 +274,7 @@ func commandSpecs() []commandSpec {
 		{
 			path:       "doctor",
 			summary:    "Report skill drift, dangling links, missing links, and MCP differences",
-			flags:      []string{"--scope", "--cwd", "--json"},
+			flags:      []string{"--scope", "--cwd", "--agents", "--json"},
 			schemaFile: "doctor.json",
 		},
 		{
