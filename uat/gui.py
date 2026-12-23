@@ -122,8 +122,11 @@ def every_width(window):
     # The shortest window: the pinned footer commands must leave the list usable.
     for width in (384, 1100):
         window.do("resize", width=width, height=480)
+        # One pane below 720: go back from the detail to the list and its footer.
+        window.do("select", index=0, back=True)
         time.sleep(0.2)
         window.shot("short-%d" % width)
+    window.do("select", index=0)
     for width in (384, 900):
         window.do("resize", width=width, height=640)
         window.do("install", source="local")
