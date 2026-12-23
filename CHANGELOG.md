@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 Behaviour changes, check scripts that rely on the old behaviour:
 
