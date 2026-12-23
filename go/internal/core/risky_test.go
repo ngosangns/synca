@@ -63,7 +63,7 @@ func TestClearProviderKeepsSkillsSyncaDoesNotOwn(t *testing.T) {
 	kept := []string{"mine", "notes.txt", "linked", "only-copy"}
 	removed := []string{"managed", "copied", "gone"}
 	for _, dry := range []bool{true, false} {
-		log, err := ClearProvider(ScopeUser, home, "claude", dry)
+		log, err := ClearProvider(ScopeUser, home, "claude", dry, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestClearProviderKeepsAUsersRootLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, "dotfiles"), root); err != nil {
 		t.Fatal(err)
 	}
-	log, err := ClearProvider(ScopeUser, home, "claude", false)
+	log, err := ClearProvider(ScopeUser, home, "claude", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

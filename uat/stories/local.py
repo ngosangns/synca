@@ -284,6 +284,55 @@ def misspelled_agent_changes_nothing(s):
 
 
 @story
+def bad_arguments_change_nothing(s):
+    """Every command refuses a flag or argument it does not know."""
+    s.run("skills", "install", str(s.skill("src", "demo")))
+    s.run("mcp", "add", "files", "--command", "/bin/echo")
+    before = s.snapshot()
+    commands = sorted(s.run("schema", "--json").json()["commands"]) + ["hooks trust"]
+    for command in commands:
+        words = command.split()
+        for bad in (["-agents", "claude"], ["--agnets=claude"], ["a1", "a2", "a3"]):
+            if bad[0] == "a1" and command in ("skills search", "skills update", "mcp update", "mcp probe", "mcp search"):
+                continue
+            s.run(*words, *bad, code=2)
+        s.check(s.snapshot() == before, "%s wrote after a bad argument" % command)
+    add = ["mcp", "add", "x", "--command", "/bin/echo"]
+    for bad in (["-agents=claude"], ["-dry-run"], ["--dry-run=ture"], ["--dry-run", "false"], ["--scope="],
+                ["--cwd"], ["--agents", "claude", "--agents", "grok"], ["--", "--dry-run"], ["--log-file", "--dry-run"]):
+        s.run(*add, *bad, code=2)
+    for args in (["sync", "skills", "demo"], ["sync", "mcp", "--key="], ["sync", "hooks", "--update"],
+                 ["provider", "clear", "claude", "cursor", "--yes"], ["help", "extra"]):
+        s.run(*args, code=2)
+    result = s.run("sync", "all", "-agents", "claude", "--yes", "--json", code=2)
+    s.check(result.json()["error"]["code"] == "usage", "json usage error")
+    s.check(s.snapshot() == before, "a rejected command wrote")
+
+
+@story
+def clear_keeps_mcp_servers_of_your_own(s):
+    s.write(".claude.json", '{"theme":"dark","mcpServers":{"mine":{"command":"mine"}}}')
+    s.run("mcp", "add", "added", "--command", "/bin/echo", "--agents", "claude")
+    s.run("mcp", "add", "edited", "--command", "/bin/echo", "--agents", "claude")
+    config = s.load(".claude.json")
+    config["mcpServers"]["edited"]["args"] = ["by-hand"]
+    s.write(".claude.json", json.dumps(config))
+    before = s.snapshot()
+    out = s.run("provider", "clear", "claude", "--dry-run").out
+    s.check('would remove mcp server "added"' in out, "preview removes synca's: " + out)
+    s.check('kept: mcp server "mine"' in out and "no record" in out, "preview keeps the user's: " + out)
+    s.check('kept: mcp server "edited"' in out and "changed after" in out, "preview keeps the edit: " + out)
+    s.check(s.snapshot() == before, "clear dry-run wrote")
+    s.run("provider", "clear", "claude", "--yes", "--json")
+    left = s.load(".claude.json")
+    s.check(sorted(left["mcpServers"]) == ["edited", "mine"] and left["theme"] == "dark", "left: %s" % left)
+    out = s.run("provider", "clear", "claude", "--all-mcp", "--dry-run").out
+    s.check('would remove mcp server "mine"' in out, "full wipe preview: " + out)
+    s.run("provider", "clear", "claude", "--all-mcp", "--yes")
+    s.check("mcpServers" not in s.load(".claude.json"), "--all-mcp removes every server")
+
+
+@story
 def bundled_skill(s):
     s.run("skill", "check", code=3)
     s.run("skill", "install", "--json")

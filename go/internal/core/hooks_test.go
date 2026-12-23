@@ -562,7 +562,8 @@ const mod = await import(pathToFileURL(process.argv[1]).href);
 const api = await mod.SyncaHooks({ directory: "/work", client: { app: { log() {} } } });
 let blocked = false;
 try {
-  await api["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "ls" } });
+  // More than a pipe holds: the hook exits without reading it (EPIPE).
+  await api["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "x".repeat(1 << 20) } });
 } catch (err) {
   blocked = true;
 }
@@ -623,5 +624,51 @@ func TestTrustStoreRoundTrip(t *testing.T) {
 	}
 	if ok, _ := tr.Revoke("user", "a"); !ok {
 		t.Fatal("revoke")
+	}
+}
+
+// An identical hook the user already had is recorded, never taken away.
+func TestRemovingAnAdoptedHookKeepsTheUsersEntry(t *testing.T) {
+	home := hooksHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	hook := Hook{Event: "Stop", Handler: HookHandler{Command: "echo mine"}}
+	saveHub(t, map[string]Hook{"h": hook})
+	trustAll(t)
+	syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+	mine := readFile(t, settings)
+
+	// The file already holds the entry and synca has no record of writing it.
+	if err := os.Remove(lockPath()); err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+	if kinds(plan, "claude")["adopt_hook"] != 1 {
+		t.Fatalf("plan %+v", plan.Actions)
+	}
+	saveHub(t, map[string]Hook{})
+	plan, _ = syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+	if kinds(plan, "claude")["keep_hook"] != 1 || kinds(plan, "claude")["remove_hook"] != 0 {
+		t.Fatalf("plan %+v", plan.Actions)
+	}
+	if got := readFile(t, settings); got != mine {
+		t.Fatalf("user entry changed:\n%s", got)
+	}
+
+	// A changed hub hook is added beside the user's entry.
+	saveHub(t, map[string]Hook{"h": hook})
+	trustAll(t)
+	syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+	hook.Handler.Command = "echo new"
+	saveHub(t, map[string]Hook{"h": hook})
+	trustAll(t)
+	syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+	saveHub(t, map[string]Hook{})
+	syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+	got := readFile(t, settings)
+	if !strings.Contains(got, "echo mine") || strings.Contains(got, "echo new") {
+		t.Fatalf("after change and remove:\n%s", got)
 	}
 }

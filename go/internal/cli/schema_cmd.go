@@ -266,10 +266,10 @@ func commandSpecs() []commandSpec {
 		},
 		{
 			path:        "provider clear",
-			summary:     "Delete the skills synca put in one agent and all its MCP entries in this scope; other skills are kept",
+			summary:     "Delete the skills and MCP servers synca put in one agent in this scope; others are kept. --all-mcp removes every MCP server of that agent",
 			mutates:     true,
 			destructive: true,
-			flags:       []string{"--scope", "--cwd", "--yes", "--dry-run", "--json"},
+			flags:       []string{"--scope", "--cwd", "--all-mcp", "--yes", "--dry-run", "--json"},
 			schemaFile:  "provider-clear.json",
 		},
 		{

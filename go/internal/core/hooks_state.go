@@ -200,6 +200,9 @@ type HookLockEntry struct {
 	EntryHash    string `json:"entryHash"`
 	Command      string `json:"command,omitempty"`
 	CreatedEvent bool   `json:"createdEvent,omitempty"`
+	// Adopted: the entry was already in the file, so synca never removes or
+	// overwrites it.
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 func lockPath() string { return filepath.Join(HooksStateDir(), "lock.json") }

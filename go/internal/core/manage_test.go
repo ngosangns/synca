@@ -269,14 +269,14 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := ClearProvider(ScopeUser, home, "agents", false); err == nil {
+	if _, err := ClearProvider(ScopeUser, home, "agents", false, false); err == nil {
 		t.Fatal("canonical hub must be refused")
 	}
-	if _, err := ClearProvider(ScopeUser, home, "nope", false); err == nil {
+	if _, err := ClearProvider(ScopeUser, home, "nope", false, false); err == nil {
 		t.Fatal("unknown provider must be refused")
 	}
 
-	preview, err := ClearProvider(ScopeUser, home, "grok", true)
+	preview, err := ClearProvider(ScopeUser, home, "grok", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 		t.Fatal("dry-run removed the skills root")
 	}
 
-	log, err := ClearProvider(ScopeUser, home, "grok", false)
+	log, err := ClearProvider(ScopeUser, home, "grok", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 	if _, ok := hubServers["demo-mcp"]; !ok {
 		t.Fatal("hub mcp entry must remain")
 	}
-	if _, err := ClearProvider(ScopeUser, home, "cursor", false); err != nil {
+	if _, err := ClearProvider(ScopeUser, home, "cursor", false, false); err != nil {
 		t.Fatal(err)
 	}
 	after := readJSON(t, cursorPath)

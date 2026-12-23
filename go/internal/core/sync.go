@@ -1043,14 +1043,21 @@ func putMcp(path string, agent AgentKind, server string, norm *McpNormalized, me
 			return err
 		}
 	}
+	write := writeMcpServersJSON
 	switch agent {
 	case AgentGrok:
-		return writeGrokToml(path, server, norm, merge)
+		write = writeGrokToml
 	case AgentOpenCode:
-		return writeOpencode(path, server, norm, merge)
-	default:
-		return writeMcpServersJSON(path, server, norm, merge)
+		write = writeOpencode
+	case AgentAgents: // a hub, not an agent's config
+		return write(path, server, norm, merge)
 	}
+	_, before := mcpEntryHashAt(path, agent, server)
+	if err := write(path, server, norm, merge); err != nil {
+		return err
+	}
+	noteMcpWrite(path, agent, server, before)
+	return nil
 }
 
 // mergeEnv preserves existing env secrets into obj when source lacks them.

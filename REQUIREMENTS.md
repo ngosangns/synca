@@ -66,7 +66,7 @@ synca mcp list|add|remove [--scope user|project] [--agents a,b] [--dry-run] [--j
 synca hooks list|add|remove|trust|untrust|sync [--agents a,b] [--dry-run] [--json]
 synca sync skills|mcp|hooks|all [--scope user|project] [--agents a,b] [--dry-run]
               [--on-conflict skip|keep-source|keep-target] [--key name] [--yes] [--strict] [--no-hooks] [--json]
-synca provider clear <name> [--scope user|project] [--yes] [--dry-run] [--json]
+synca provider clear <name> [--scope user|project] [--all-mcp] [--yes] [--dry-run] [--json]
 synca doctor [--scope user|project] [--json]
 synca skill install|check [--dest DIR] [--json]
 synca version [--json]
@@ -75,7 +75,9 @@ synca update [--check] [--json] [--force]
 ```
 
 - An unknown `--agents` name is an error; it never widens a command. `none` selects no agent.
-- `provider clear` removes only the skills synca owns; it never deletes a skill the user created.
+- An unknown or malformed flag and an argument too many are usage errors (exit 2) in every command, before anything is written.
+- `provider clear` removes only the skills synca owns and the MCP servers synca added; when ownership is unknown it keeps them and says so. Only `--all-mcp` removes every server.
+- `hooks sync` never removes an entry it only adopted.
 - `mcp update` exits non-zero when a server fails to update.
 
 The bundled skill (`skills/synca`, embedded in the binary) ships read-only helpers `status.sh` and `plan.sh` and the side-effect-limited `hook-scaffold.sh`.

@@ -1,5 +1,7 @@
 """Flows that talk to skills.sh, the GitHub tree API and the MCP registry."""
 
+import platform
+
 from harness import CANARY, story
 
 TOKEN = {"SKILLS_API_TOKEN": CANARY}
@@ -146,8 +148,11 @@ def mcp_update_reports_failures(s):
 
 @story
 def update_command_errors(s):
+    # The release is darwin-arm64 only, and update says so before anything else.
+    released = platform.system() == "Darwin" and platform.machine() == "arm64"
     result = s.run("update", "--check", code=1)
-    s.check("update only replaces" in result.out + result.err, "refuses a binary it does not own")
+    want = "update only replaces" if released else "darwin-arm64 only"
+    s.check(want in result.out + result.err, "refuses a binary it does not own")
     import shutil
     owned = s.path(".local/share/synca/bin/synca")
     owned.parent.mkdir(parents=True)
@@ -156,6 +161,10 @@ def update_command_errors(s):
     s.path(".local/bin/synca").symlink_to(owned)
     for args in (["update", "--check"], ["update", "--check", "--json"], ["update", "--force"]):
         result = s.run(*args, code=1, binary=owned)
-        s.check("github" in (result.out + result.err).lower(), "offline error names GitHub")
+        said = (result.out + result.err).lower()
+        if released:
+            s.check("github" in said, "offline error names GitHub")
+        else:
+            s.check("darwin-arm64 only" in said, "no release for this platform: " + said)
     s.check(owned.read_bytes() == s.binary.read_bytes(), "a failed update leaves the binary alone")
     s.run("update", "--wat", code=2)
