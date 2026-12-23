@@ -110,6 +110,26 @@ def seed(box):
     box.run("mcp", "install", "io.uat/web", "--header", "Authorization=Bearer " + harness.CANARY)
 
 
+def every_width(window):
+    """List, detail, dialog and settings from the smallest window to a wide one."""
+    for width in (384, 480, 719, 720, 800, 900, 1100, 1600):
+        window.do("resize", width=width, height=640)
+        time.sleep(0.2)
+        window.shot("detail-%d" % width)
+    for sidebar in (240, 290, 320):
+        window.do("sidebar", width=sidebar)
+        window.shot("list-%d" % sidebar)
+    for width in (384, 900):
+        window.do("resize", width=width, height=640)
+        window.do("install", source="local")
+        window.shot("install-dialog-%d" % width)
+        window.do("close")
+        window.do("panel", name="settings")
+        window.wait("providers", lambda s: s["providers"]["status"] == "ready")
+        window.shot("settings-%d" % width)
+        window.do("panel", name="closed")
+
+
 def flows(window, box, fake):
     check = box.check
     listed = len(box.run("skills", "list", "--json").json()) + len(box.run("mcp", "list", "--json").json())
@@ -128,6 +148,10 @@ def flows(window, box, fake):
     window.do("select", index=3, mode="range")
     check(len(window.do("state")["selection_rows"]) >= 3, "range selects a run")
     window.shot("bulk-selection")
+    window.do("select", index=0)
+    every_width(window)
+    window.do("sidebar", width=300)
+    window.do("resize", width=1280, height=820)
     window.do("select", index=0, back=True)
     window.do("menu", row=0)
     window.shot("row-menu")
@@ -143,8 +167,6 @@ def flows(window, box, fake):
     window.do("sidebar", width=4000)
     check(window.do("state")["sidebarWidth"] == 560, "sidebar width is clamped")
     window.do("sidebar", width=300)
-    window.do("resize", width=760, height=520)
-    window.shot("narrow")
     window.do("resize", width=1280, height=820)
 
     for source in ("local", "remote", "skills-sh"):

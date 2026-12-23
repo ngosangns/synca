@@ -22,7 +22,7 @@ use ely_gpui_component::feedback::{EmptyState, InlineMessage, ToastViewport, Toa
 use ely_gpui_component::forms::{Input, InputEvent, TextInput};
 use ely_gpui_component::lists::{Tree, TreeNode};
 use ely_gpui_component::menus::{ContextMenu, Menu as ElyMenu, MenuItem as ElyMenuItem};
-use ely_gpui_component::overlays::{Dialog, Popover};
+use ely_gpui_component::overlays::Popover;
 use ely_gpui_component::primitives::{IconName, Severity, Tooltip};
 use ely_gpui_component::theme::{ActiveTheme, ControlSize};
 use ely_gpui_component::typography::SelectableText;
@@ -296,6 +296,26 @@ const COL_ORIGIN_W: f32 = 40.;
 const COL_DOT_W: f32 = 8.;
 const COL_SYNC_W: f32 = 36.;
 const COL_TOKEN_W: f32 = 52.;
+/// List width that holds two footer buttons with their full labels.
+const ACTION_LABELS_FIT: f32 = 320.;
+/// The least room a name keeps before a column gives way.
+const NAME_MIN_W: f32 = 90.;
+
+/// The optional columns a list of one width has room for. The detail pane shows
+/// the origin and the tokens too, so they go before the name does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListColumns {
+    origin: bool,
+    tokens: bool,
+}
+
+fn list_columns(width: f32) -> ListColumns {
+    let row = 2. * SIDEBAR_INSET + 2. * 8. + 16. + 2. * 8.;
+    let name = width - row - (COL_DOT_W + COL_SYNC_W + 8.);
+    let tokens = name - (COL_TOKEN_W + 8.) >= NAME_MIN_W;
+    let origin = tokens && name - (COL_TOKEN_W + 8.) - (COL_ORIGIN_W + 8.) >= NAME_MIN_W;
+    ListColumns { origin, tokens }
+}
 
 /// Which column the sidebar table is ordered by. `None` keeps load order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -2012,6 +2032,17 @@ impl SyncaWindow {
 
     /// Escape, the scrim, and Cancel land here. Confirm takes `pending` first,
     /// so a close that follows it finds nothing left to drop.
+    /// The width the list is drawn at: the whole window but the rail when it
+    /// shows one pane, else the dragged width with room left for the detail.
+    fn list_width(&self) -> f32 {
+        let room = ns_ui::viewport_width() - 40.;
+        if ns_ui::is_compact() {
+            room
+        } else {
+            self.sidebar_width.min(room - ns_ui::MIN_PANE)
+        }
+    }
+
     fn cancel_ask(&mut self, cx: &mut Context<Self>) {
         if self.ask.is_none() && self.pending.is_none() {
             return;
@@ -2027,10 +2058,15 @@ impl SyncaWindow {
         let ask = self.ask.clone()?;
         let entity = cx.entity();
         let dismiss = entity.clone();
-        let mut dialog = Dialog::new("synca-ask", ask.title.clone(), move |_, app| {
-            dismiss.update(app, |this, cx| this.cancel_ask(cx));
-        })
-        .detail(ask.message.clone());
+        let mut dialog = ns_ui::dialog(
+            "synca-ask",
+            ask.title.clone(),
+            Some(ask.message.clone()),
+            0.,
+            move |_, app| {
+                dismiss.update(app, |this, cx| this.cancel_ask(cx));
+            },
+        );
         dialog = dialog.action(|close| {
             div()
                 .id("ask-cancel-tip")
@@ -2072,7 +2108,7 @@ impl SyncaWindow {
         }
         let entity = cx.entity();
         let content = plan_body(self, div().flex().flex_col().gap_2(), cx);
-        let dialog = Dialog::new("synca-plan", "Plan", move |_, app| {
+        let dialog = ns_ui::dialog("synca-plan", "Plan", None, 0., move |_, app| {
             entity.update(app, |this, cx| {
                 this.route = Route::List;
                 cx.notify();
@@ -2549,6 +2585,7 @@ impl Render for SyncaWindow {
                 .map(|menu| (menu.row, menu.number, menu.at));
             let skills_top = rows_origin(&[], inventory.skills.len());
             let mcps_top = rows_origin(&[inventory.skills.len()], inventory.mcps.len());
+            let columns = list_columns(self.list_width());
             list = inventory_group(
                 list,
                 Kind::Skill,
@@ -2558,6 +2595,7 @@ impl Render for SyncaWindow {
                 &inventory.skills,
                 &inventory.skills_note,
                 entries,
+                columns,
                 inventory,
                 rows_in_view(inventory.skills.len(), skills_top, view, seen),
                 selected,
@@ -2577,6 +2615,7 @@ impl Render for SyncaWindow {
                 &inventory.mcps,
                 &inventory.mcps_note,
                 entries,
+                columns,
                 inventory,
                 rows_in_view(inventory.mcps.len(), mcps_top, view, seen),
                 selected,
@@ -2633,7 +2672,7 @@ impl Render for SyncaWindow {
                     cx.listener(|this, key: &SidebarKey, _, cx| this.on_list_key(*key, cx)),
                 )),
         );
-        sidebar = sidebar.child(sync_actions(cx));
+        sidebar = sidebar.child(sync_actions(self.list_width(), cx));
 
         let page = main_page(self.panel, self.route);
         let title = match page {
@@ -2707,12 +2746,16 @@ impl Render for SyncaWindow {
                 InstallTab::Registry => registry::body(self, start, cx),
                 InstallTab::McpRegistry => mcp_registry::body(self, start, cx),
             };
-            let mut dialog = Dialog::new("synca-onboarding", "Install", close).detail(tab.detail());
-            // Ely's card is a fixed 440px; a narrow window gets the full-width form.
-            if ns_ui::is_compact() {
-                dialog = dialog.fullscreen();
-            }
-            dialog.child(body).into_any_element()
+            // The forms use more than the card's 440 when the window shows one pane.
+            ns_ui::dialog(
+                "synca-onboarding",
+                "Install",
+                Some(tab.detail().into()),
+                ns_ui::COMPACT_BELOW,
+                close,
+            )
+            .child(body)
+            .into_any_element()
         });
         let ask = self.ask_layer(cx);
         let plan_dialog = self.plan_layer(cx);
@@ -2775,8 +2818,10 @@ fn synca_wait(window: &SyncaWindow) -> &'static str {
 /// The footer actions share one three-column row: Install…, Reload and Sync
 /// all get equal widths and a label. The bar is pinned under the list so the
 /// rows can use the height above it.
-fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
+fn sync_actions(width: f32, cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
     let theme = theme();
+    // A dragged-in list cuts the long labels; the tooltips keep the full wording.
+    let short = width < ACTION_LABELS_FIT;
     div()
         .flex_shrink_0()
         .w_full()
@@ -2819,7 +2864,7 @@ fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
                 .child(sync_cell(sidebar_button(
                     "check-updates",
                     "search",
-                    "Check updates",
+                    if short { "Updates" } else { "Check updates" },
                     "Check skills installed from skills.sh for newer versions (preview first)",
                     None,
                     cx.listener(|this, _, _, cx| this.plan_updates(Vec::new(), cx)),
@@ -2850,7 +2895,7 @@ fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
                 .child(sync_cell(sidebar_button(
                     "restore-lock",
                     "restart",
-                    "Restore from lock",
+                    if short { "Restore" } else { "Restore from lock" },
                     "Reinstall the skills the lock file records (preview first)",
                     None,
                     cx.listener(|this, _, _, cx| this.plan_restore(cx)),
@@ -5774,7 +5819,12 @@ fn inventory_heading(
         .child(div().flex_none().text_size(px(11.)).child(total))
 }
 
-fn table_head(kind: Kind, sort: ListSort, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+fn table_head(
+    kind: Kind,
+    sort: ListSort,
+    columns: ListColumns,
+    cx: &mut Context<SyncaWindow>,
+) -> gpui::Div {
     let prefix = if kind == Kind::Skill { "skills" } else { "mcp" };
     div().flex_shrink_0().w_full().h(px(TABLE_HEAD_H)).child(
         div()
@@ -5795,15 +5845,17 @@ fn table_head(kind: Kind, sort: ListSort, cx: &mut Context<SyncaWindow>) -> gpui
                 None,
                 cx,
             ))
-            .child(sort_head(
-                format!("sort-{prefix}-origin"),
-                kind,
-                SortColumn::Origin,
-                sort,
-                HeadAlign::Center,
-                Some(COL_ORIGIN_W),
-                cx,
-            ))
+            .children(columns.origin.then(|| {
+                sort_head(
+                    format!("sort-{prefix}-origin"),
+                    kind,
+                    SortColumn::Origin,
+                    sort,
+                    HeadAlign::Center,
+                    Some(COL_ORIGIN_W),
+                    cx,
+                )
+            }))
             .child(
                 div()
                     .flex_none()
@@ -5820,15 +5872,17 @@ fn table_head(kind: Kind, sort: ListSort, cx: &mut Context<SyncaWindow>) -> gpui
                         Some(COL_SYNC_W),
                         cx,
                     ))
-                    .child(sort_head(
-                        format!("sort-{prefix}-tokens"),
-                        kind,
-                        SortColumn::Tokens,
-                        sort,
-                        HeadAlign::End,
-                        Some(COL_TOKEN_W),
-                        cx,
-                    )),
+                    .children(columns.tokens.then(|| {
+                        sort_head(
+                            format!("sort-{prefix}-tokens"),
+                            kind,
+                            SortColumn::Tokens,
+                            sort,
+                            HeadAlign::End,
+                            Some(COL_TOKEN_W),
+                            cx,
+                        )
+                    })),
             ),
     )
 }
@@ -5937,6 +5991,7 @@ fn metric_cells(
     status: SharedString,
     sync: SharedString,
     tokens: SharedString,
+    columns: ListColumns,
 ) -> gpui::Div {
     let theme = theme();
     let mut dot = div()
@@ -5955,10 +6010,10 @@ fn metric_cells(
         .gap(px(8.))
         .text_xs()
         .text_color(theme.muted)
-        .child(origin_cell(index, origin))
+        .children(columns.origin.then(|| origin_cell(index, origin)))
         .child(dot)
         .child(metric_text(sync, COL_SYNC_W))
-        .child(metric_text(tokens, COL_TOKEN_W))
+        .children(columns.tokens.then(|| metric_text(tokens, COL_TOKEN_W)))
 }
 
 /// The `remote` / `local` badge of a row inside its fixed column. Skills
@@ -6075,6 +6130,7 @@ fn inventory_group(
     rows: &[usize],
     note: &Option<SharedString>,
     entries: &[Entry],
+    columns: ListColumns,
     cache: &InventoryCache,
     build: std::ops::Range<usize>,
     selected: Option<usize>,
@@ -6114,6 +6170,7 @@ fn inventory_group(
             Kind::Skill => cache.skill_sort,
             Kind::Mcp => cache.mcp_sort,
         },
+        columns,
         cx,
     ));
     let glyph = if kind == Kind::Skill { "skill" } else { "plug" };
@@ -6138,6 +6195,7 @@ fn inventory_group(
                 cache.status[index].clone(),
                 sync,
                 tokens,
+                columns,
             ))
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -7647,16 +7705,29 @@ mod view_tests {
     }
 
     #[test]
-    fn origin_badge_fits_the_fixed_row_grid() {
-        // 320pt sidebar; the label still keeps room after the five fixed columns.
-        let trailing = COL_ORIGIN_W + COL_DOT_W + COL_SYNC_W + COL_TOKEN_W + 3. * 8.;
-        let chrome = 2. * SIDEBAR_INSET + 2. * 8. + 16. + 2. * 8.;
-        assert!(
-            320. - chrome - trailing >= 80.,
-            "name room {}",
-            320. - chrome - trailing
+    fn the_list_drops_columns_before_the_name() {
+        let all = ListColumns {
+            origin: true,
+            tokens: true,
+        };
+        // The default list and the smallest one-pane window keep every column.
+        assert_eq!(list_columns(engine::SIDEBAR_DEFAULT), all);
+        assert_eq!(list_columns(ns_ui::MIN_WINDOW.0 - 40.), all);
+        assert_eq!(
+            list_columns(engine::SIDEBAR_MIN),
+            ListColumns {
+                origin: false,
+                tokens: false
+            }
         );
-        assert!(COL_ORIGIN_W >= 40., "fits the word remote");
+        // Narrower never brings a column back.
+        let mut last = list_columns(engine::SIDEBAR_MAX);
+        for width in (engine::SIDEBAR_MIN as u32..engine::SIDEBAR_MAX as u32).rev() {
+            let now = list_columns(width as f32);
+            assert!(now.origin <= last.origin && now.tokens <= last.tokens);
+            last = now;
+        }
+        const { assert!(COL_ORIGIN_W >= 40., "fits the word remote") };
     }
 
     #[test]

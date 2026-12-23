@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Window:** readable at every width from 384 up. The list drops the Origin, then the Tokens column before it cuts a name; provider rows stack in a narrow pane; plan, install and confirm dialogs fit a small window and wrap long messages.
+
 ## 0.7.0
 
 Behaviour changes, check scripts that rely on the old behaviour:

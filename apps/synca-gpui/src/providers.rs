@@ -28,6 +28,11 @@ use crate::registry::{Load, run_parsed};
 
 /// One provider row, and the list area that scrolls them.
 const ROW_H: f32 = 54.;
+/// A row whose chips and Delete data sit on their own line.
+const ROW_STACKED_H: f32 = 84.;
+/// Pane width that holds a name, both chips, the toggle and Delete data on one
+/// line: 90 + 170 + 32 + 112, the gaps, and the padding around the list.
+const ROW_FITS: f32 = 470.;
 const LIST_H: f32 = 324.;
 
 /// Tooltip of a provider outside the six built-in sync targets.
@@ -478,10 +483,12 @@ pub(crate) fn section(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(
-                            div().flex_1().min_w(px(0.)).child(text_field(
+                            // Room for the placeholder; the sorts wrap under it.
+                            div().flex_1().min_w(px(230.)).child(text_field(
                                 "providers-query",
                                 &window.providers_input,
                             )),
@@ -606,8 +613,8 @@ fn provider_toggle_row(
     };
     let state = if enabled { "Enabled" } else { "Disabled" };
     let provider = id.to_string();
-    let name = title.to_string();
-    let clear = id.to_string();
+    let label = title.to_string();
+    let clear_id = id.to_string();
     let tip: SharedString = if managed {
         format!("{title} syncs with Synca.").into()
     } else {
@@ -618,68 +625,38 @@ fn provider_toggle_row(
     } else {
         SharedString::from(format!("prov-{id}"))
     };
-    div()
-        .id(SharedString::from(format!("provider-row-{id}")))
-        .h(px(ROW_H))
-        .w_full()
-        .px_2()
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap_1()
-        .tooltip(Tooltip::text(tip))
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if enabled { theme.text } else { theme.muted })
-                        .child(title.to_string()),
-                )
-                .children(info.map(chips))
-                .child(icon_button(
-                    toggle_id,
-                    if enabled {
-                        "toggle-right"
-                    } else {
-                        "toggle-left"
-                    },
-                    state,
-                    if enabled {
-                        IconTone::Accent
-                    } else {
-                        IconTone::Quiet
-                    },
-                    cx.listener(move |this, _, _, cx| {
-                        if managed {
-                            if this.disabled.iter().any(|item| item == &provider) {
-                                this.disabled.retain(|item| item != &provider);
-                            } else {
-                                this.disabled.push(provider.clone());
-                            }
-                            engine::save_disabled(&this.disabled);
-                        } else if this.enabled.iter().any(|item| item == &provider) {
-                            this.enabled.retain(|item| item != &provider);
-                            engine::save_enabled(&this.enabled);
-                        } else {
-                            this.enabled.push(provider.clone());
-                            engine::save_enabled(&this.enabled);
-                        }
-                        cx.notify();
-                    }),
-                ))
-                .when(managed, |row| {
-                    row.child(
-                        div()
+    let toggle = icon_button(
+        toggle_id,
+        if enabled {
+            "toggle-right"
+        } else {
+            "toggle-left"
+        },
+        state,
+        if enabled {
+            IconTone::Accent
+        } else {
+            IconTone::Quiet
+        },
+        cx.listener(move |this, _, _, cx| {
+            if managed {
+                if this.disabled.iter().any(|item| item == &provider) {
+                    this.disabled.retain(|item| item != &provider);
+                } else {
+                    this.disabled.push(provider.clone());
+                }
+                engine::save_disabled(&this.disabled);
+            } else if this.enabled.iter().any(|item| item == &provider) {
+                this.enabled.retain(|item| item != &provider);
+                engine::save_enabled(&this.enabled);
+            } else {
+                this.enabled.push(provider.clone());
+                engine::save_enabled(&this.enabled);
+            }
+            cx.notify();
+        }),
+    );
+    let clear = managed.then(|| div()
                             .id(SharedString::from(format!("clear-{index}-tip")))
                             .flex_none()
                             .tooltip(Tooltip::text(
@@ -697,19 +674,58 @@ fn provider_toggle_row(
                                         );
                                         return;
                                     }
-                                    let id = clear.clone();
+                                    let id = clear_id.clone();
                                     this.ask_for(
-                                        &format!("Delete {name} data?"),
+                                        &format!("Delete {label} data?"),
                                         "Removes the skills synca put in that provider and all its MCP entries in this scope. Skills of your own and the canonical hub stay. This cannot be undone.",
                                         "Delete data",
                                         Pending::ClearProvider(id),
                                         cx,
                                     );
                                 }),
-                            )),
-                    )
-                }),
-        )
+                            )));
+    let marks = info.map(chips);
+    let name = div()
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if enabled { theme.text } else { theme.muted })
+        .child(title.to_string());
+    let line = || div().w_full().min_w(px(0.)).flex().items_center().gap_2();
+    let stacked = ns_ui::body_width() < ROW_FITS;
+    let head = if stacked {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(line().child(name).child(toggle))
+            .child(
+                line()
+                    .justify_between()
+                    .child(div().children(marks))
+                    .children(clear),
+            )
+    } else {
+        line()
+            .child(name)
+            .children(marks)
+            .child(toggle)
+            .children(clear)
+    };
+    div()
+        .id(SharedString::from(format!("provider-row-{id}")))
+        .h(px(if stacked { ROW_STACKED_H } else { ROW_H }))
+        .w_full()
+        .px_2()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap_1()
+        .tooltip(Tooltip::text(tip))
+        .child(head)
         .children(info.map(|info| {
             div().w_full().child(path_line(
                 info,
