@@ -10,6 +10,7 @@ folder outside the repository. Exit: 0 pass, 1 a story or coverage failed.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,7 @@ def main():
         cover["commandsRun"], cover["commands"], cover["flagsRun"], cover["flags"]))
     if gap:
         print("not covered: %s %s" % (cover["missingCommands"], cover["missingFlags"]))
+    shutil.rmtree(work, ignore_errors=True)  # the built binaries
     print("RESULT_DIR=%s" % out)
     return 0 if summary["ok"] else 1
 

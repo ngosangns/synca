@@ -35,7 +35,7 @@ A skill detail in a narrow (390 pt) window: the list and the detail become separ
 macOS arm64 only. Asset name: `synca-vX.Y.Z-darwin-arm64`. `SHA256SUMS` is for a manual check. `synca update` verifies the GitHub asset digest instead.
 
 ```bash
-TAG=v0.4.0
+TAG=v0.8.0
 ASSET=synca-${TAG}-darwin-arm64
 VER=${TAG#v}
 mkdir -p ~/.local/share/synca/bin ~/.local/bin
@@ -75,13 +75,13 @@ task install        # builds, copies to ~/.local/share/synca/bin/synca-<VERSION>
 | `task dev:install` | Build the window in `apps/synca-gpui` and install `Synca Dev.app` into `~/Applications` |
 | `task dev:install:all` | `task install`, then `task dev:install` |
 
-The version lives in the root `VERSION` file and must match `Version` in `go/internal/core/models.go`; the release script and CI refuse a tag that does not match. CI (`.github/workflows/ci.yml`) vets, tests and builds the CLI. `release.yml` builds the asset on a `v*` tag push.
+The version lives in the root `VERSION` file and must match `Version` in `go/internal/core/models.go`; the release script and CI refuse a tag that does not match. CI (`.github/workflows/ci.yml`) runs vet, tests, the formal checks and the CLI UAT on Ubuntu, and `go test` once on Intel macOS; darwin-arm64 is checked by the local gate (`task check`). `release.yml` builds the asset on a `v*` tag push.
 
 ## Usage
 
 ```bash
 synca                 # print help (same as synca help)
-synca --version       # synca 0.4.0
+synca --version       # synca 0.8.0
 ```
 
 ```text
@@ -89,7 +89,7 @@ synca skills <list|install|remove> [flags]
 synca mcp <list|add|remove|update|probe|search|browse|info|install|export|import> [flags]
 synca hooks <list|add|remove|trust|untrust|sync> [flags]
 synca sync <skills|mcp|hooks|all> [flags]
-synca provider clear <name> [--scope --cwd --yes --dry-run --json]
+synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run --json]
 synca doctor [--scope --cwd --agents --json]
 synca skill <install|check> [--dest DIR] [--json]
 synca update [--check] [--json] [--force]
@@ -112,7 +112,7 @@ synca schema [--json] [<command>]
 | `--strict` | `sync hooks` and `sync all`. Exit 7 when a hook was skipped because no person approved it |
 | `--no-hooks` | `sync all` only. Leave hooks out of the run |
 
-Flags take `--flag value` or `--flag=value`.
+Flags take `--flag value` or `--flag=value`; a value that starts with `-` needs the `=` form. Every command refuses, with exit 2 and before it writes anything: an unknown flag, a single-dash flag such as `-agents` (only `-h` and `-V` exist), a flag without its value or with an empty one, a repeated flag (`--env`, `--header` and `--arg` repeat), a `true|false` flag with any other value, and an argument the command does not take. `--help` anywhere still prints help.
 
 ### List
 
@@ -309,9 +309,16 @@ synca hooks sync
 ```bash
 synca provider clear kiro --dry-run
 synca provider clear kiro --scope user --yes
+synca provider clear kiro --all-mcp --dry-run   # also your own MCP servers
 ```
 
-Deletes, in the scope, the skills synca put in one agent's folder (links into `.synca/local` or `.agents`, and folders identical to the hub's copy) and all of that agent's MCP server entries, including ones added by hand. Every other skill, link and file in the folder is kept and listed with a `kept:` line. It refuses without `--yes` (unless `--dry-run`) and exits 6, including on a TTY. It never touches `.synca/local` or `.agents`, and only removes the MCP server table or key from the agent's config, not the rest of the file. `agents` is not a valid provider. `--json` prints `{dryRun, scope, provider, lines}` where `lines` are the same strings as the text output.
+Deletes, in the scope, what synca put in one agent:
+
+- **Skills:** links into `.synca/local` or `.agents`, and folders identical to the hub's copy. Every other skill, link and file is kept and listed with `kept:`.
+- **MCP servers:** only the entries synca added to that agent's config and that nobody changed since. synca records each one, as a hash without values, in `~/.local/state/synca/mcp-written.json`. Every other server is kept and listed with `kept:` and the reason: no record (you added it, or synca wrote it before 0.8.0, or synca only wrote over an entry that was already there), or the entry changed after synca wrote it.
+- `--all-mcp` removes every MCP server of that agent, including your own. Run it with `--dry-run` first.
+
+It refuses without `--yes` (unless `--dry-run`) and exits 6, including on a TTY. It never touches `.synca/local` or `.agents`, leaves the rest of the agent's config file as it was, and does not touch hooks. `agents` is not a valid provider. `--json` prints `{dryRun, scope, provider, lines}` where `lines` are the same strings as the text output.
 
 ### Update
 
@@ -479,7 +486,7 @@ What it does, all through the CLI:
 - Skill detail with a file tree and Markdown preview; Sync this, Remove. Remove deletes the canonical copy and every agent link. Unlink and purge stay on the CLI.
 - One **Install…** button opens one dialog with two tabs: **Skill** (local folder, remote Git source, skills.sh, JSON) and **MCP server** (local process, HTTP, SSE, JSON). Each tab keeps what you typed when you switch; ⌘1 and ⌘2 switch tabs, Left and Right move between them when the tab row has focus, and Escape closes the dialog.
 - Sync runs a `--dry-run` first and shows the plan; conflicts can be skipped or resolved per entry.
-- Activity panel (command log) and Settings panel: turn agents on or off, delete one agent's synca skills and MCP entries (`provider clear`), check for updates.
+- Activity panel (command log) and Settings panel: turn agents on or off, delete the skills and MCP servers synca added to one agent (`provider clear`), check for updates.
 
 Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 

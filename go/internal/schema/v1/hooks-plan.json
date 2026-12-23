@@ -43,6 +43,7 @@
               "update_hook",
               "remove_hook",
               "adopt_hook",
+              "keep_hook",
               "skip_hook_same",
               "skip_hook_unsupported",
               "conflict_hook"

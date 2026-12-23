@@ -15,7 +15,7 @@ import (
 
 // Version is the release the updater compares with GitHub tags. It matches the
 // repo-root VERSION file; release tooling refuses a tag that does not.
-const Version = "0.7.0"
+const Version = "0.8.0"
 
 // ---------- Scope ----------
 

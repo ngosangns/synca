@@ -23,17 +23,28 @@ func configureLogging(args []string, getenv func(string) string, stderr io.Write
 		}
 		name, val, hasVal := strings.Cut(a, "=")
 		switch name {
-		case "--verbose":
-			opts.Verbose = !hasVal || val == "true"
-		case "--debug":
-			opts.Debug = !hasVal || val == "true"
+		case "--verbose", "--debug":
+			if hasVal && !isBoolWord(val) {
+				return rest, fmt.Errorf("invalid %s %q (use true|false)", name, val)
+			}
+			on := !hasVal || val == "true" || val == "1" || val == "yes"
+			if name == "--verbose" {
+				opts.Verbose = on
+			} else {
+				opts.Debug = on
+			}
 		case "--log-level", "--log-file":
 			if !hasVal {
-				if i+1 >= len(args) {
+				// A following flag is not this value: swallowing --dry-run
+				// would turn a preview into a change.
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 					return rest, fmt.Errorf("%s needs a value", name)
 				}
 				i++
 				val = args[i]
+			}
+			if val == "" {
+				return rest, fmt.Errorf("%s needs a value", name)
 			}
 			if name == "--log-level" {
 				opts.Level = val

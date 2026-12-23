@@ -10,7 +10,7 @@ import (
 
 // B18: `--dry-run=yes` (any value but "true") applied the change.
 func TestDryRunValuesNeverWrite(t *testing.T) {
-	for _, flag := range []string{"--dry-run", "--dry-run=true", "--dry-run=yes", "--dry-run=1", "--dry-run=ture"} {
+	for _, flag := range []string{"--dry-run", "--dry-run=true", "--dry-run=yes", "--dry-run=1"} {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		if err := Run([]string{"mcp", "add", "s", "--command", "x", flag}); err != nil {
@@ -27,16 +27,19 @@ func TestDryRunValuesNeverWrite(t *testing.T) {
 func TestValueFlagNeverSwallowsTheNextFlag(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, args := range [][]string{
-		{"mcp", "add", "s", "--command", "/bin/echo", "--enabled", "--dry-run"},
-		{"mcp", "add", "s", "--command", "/bin/echo", "--transport", "--dry-run"},
-		{"mcp", "add", "s", "--command=/bin/echo", "--scope=", "--dry-run"},
+	for _, c := range []struct {
+		args []string
+		exit int
+	}{
+		{[]string{"mcp", "add", "s", "--command", "/bin/echo", "--enabled", "--dry-run"}, 0},
+		{[]string{"mcp", "add", "s", "--command", "/bin/echo", "--transport", "--dry-run"}, ExitUsage},
+		{[]string{"mcp", "add", "s", "--command=/bin/echo", "--scope=", "--dry-run"}, ExitUsage},
 	} {
-		if _, err := runCLI(t, args...); err != nil {
-			t.Fatalf("%v: %v", args, err)
+		if _, err := runCLI(t, c.args...); ExitCode(err) != c.exit {
+			t.Fatalf("%v: %v", c.args, err)
 		}
 		if entries, _ := os.ReadDir(filepath.Join(home, ".synca")); len(entries) != 0 {
-			t.Fatalf("%v wrote during a dry run", args)
+			t.Fatalf("%v wrote during a dry run", c.args)
 		}
 	}
 	if _, err := runCLI(t, "mcp", "add", "s", "--command", "/bin/echo", "--enabled", "--agents", "claude"); err != nil {

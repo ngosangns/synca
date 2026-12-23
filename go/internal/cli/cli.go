@@ -109,7 +109,7 @@ func (f *flags) boolVal(name string) *bool {
 	return nil
 }
 
-var commonBool = map[string]bool{"json": true, "dry-run": true, "purge": true, "yes": true, "check": true, "force": true, "help": true, "version": true, "reveal": true, "strict": true, "no-hooks": true, "keep-hub": true, "contents": true, "no-registry": true, "update": true}
+var commonBool = map[string]bool{"json": true, "dry-run": true, "purge": true, "yes": true, "check": true, "force": true, "help": true, "version": true, "reveal": true, "strict": true, "no-hooks": true, "keep-hub": true, "contents": true, "no-registry": true, "update": true, "all-mcp": true}
 
 func agentsFilter(f *flags) ([]core.AgentKind, error) {
 	v, ok := f.vals["agents"]
@@ -192,7 +192,10 @@ func run(args []string) error {
 	cmd := args[0]
 	rest := args[1:]
 
-	if cmd != "help" && cmd != "--help" && cmd != "-h" && !hasHelp(rest) {
+	if !hasHelp(rest) {
+		if err := checkArgs(args); err != nil {
+			return failUsage(jsonIn(args), err.Error(), helpHint(cmd))
+		}
 		if err := checkAgentsFlags(rest); err != nil {
 			return failUsage(jsonIn(args), err.Error(), "see: synca help")
 		}
@@ -252,7 +255,7 @@ USAGE:
   synca mcp <list|add|remove|update|probe|search|browse|info|install|export|import> [flags]
   synca hooks <list|add|remove|trust|untrust|sync> [flags]
   synca sync <skills|mcp|hooks|all> [flags]
-  synca provider clear <name> [--scope --cwd --yes --dry-run]
+  synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run]
   synca providers list [--scope --cwd --json]
   synca doctor [--scope --cwd --json]
   synca skill <install|check> [--dest DIR]
@@ -276,6 +279,15 @@ LOGGING (stderr only; stdout and --json are never touched):
   --log-level <level>      off|error|warn|info|debug|trace (SYNCA_LOG)
   --log-file <path>        also append logs to a file (SYNCA_LOG_FILE)
 `)
+}
+
+// helpHint names the help page that covers cmd.
+func helpHint(cmd string) string {
+	switch cmd {
+	case "skills", "mcp", "hooks", "sync", "provider", "providers", "doctor", "skill", "schema", "version":
+		return "see: synca " + cmd + " --help"
+	}
+	return "see: synca help"
 }
 
 func isHelp(s string) bool {
@@ -411,10 +423,11 @@ keep-source and keep-target overwrite data and need --yes when stdin is not a TT
 
 func printProviderHelp() {
 	fmt.Print(`USAGE:
-  synca provider clear <name> [--scope --cwd --yes --dry-run --json]
+  synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run --json]
 
-Removes the skills synca put in that agent and all its MCP entries. Skills,
-links and files synca does not own are kept and listed.
+Removes the skills and MCP servers synca put in that agent. Skills, links,
+files and MCP servers synca has no record of adding are kept and listed.
+--all-mcp removes every MCP server of that agent, including your own.
 `)
 }
 
@@ -732,6 +745,9 @@ func runSync(args []string) error {
 		if f.str("key", "") != "" {
 			return failUsage(jsonOut, "sync hooks does not take --key", "see: synca sync --help")
 		}
+		if f.bools["no-registry"] || f.bools["update"] {
+			return failUsage(jsonOut, "--no-registry and --update only apply to sync skills and sync all", "see: synca sync --help")
+		}
 		if f.bools["no-hooks"] {
 			return failUsage(jsonOut, "--no-hooks does not apply to sync hooks", "see: synca sync --help")
 		}
@@ -980,15 +996,15 @@ func runProvider(args []string) error {
 	}
 	jsonOut := jsonIn(args)
 	if len(args) == 0 || args[0] != "clear" {
-		return failUsage(jsonOut, "usage: synca provider clear <name> [--scope --cwd --yes --dry-run]", "see: synca provider --help")
+		return failUsage(jsonOut, "usage: synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run]", "see: synca provider --help")
 	}
 	f := parseFlags(args[1:], commonBool)
 	jsonOut = f.bools["json"]
-	if bad := f.unknownFlag(allow("scope", "cwd", "yes", "dry-run", "json", "help")); bad != "" {
+	if bad := f.unknownFlag(allow("scope", "cwd", "all-mcp", "yes", "dry-run", "json", "help")); bad != "" {
 		return failUsage(jsonOut, "unknown flag "+quoteArg("--"+bad), "see: synca provider --help")
 	}
 	if len(f.pos) < 1 {
-		return failUsage(jsonOut, "usage: synca provider clear <name> [--scope --cwd --yes --dry-run]", "see: synca provider --help")
+		return failUsage(jsonOut, "usage: synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run]", "see: synca provider --help")
 	}
 	scope, err := scopeOf(f)
 	if err != nil {
@@ -998,7 +1014,7 @@ func runProvider(args []string) error {
 	if !dry && !yes {
 		return failNeedsConfirm(jsonOut, "refusing to delete provider data without --yes", "pass --yes")
 	}
-	log, err := core.ClearProvider(scope, cwdOf(f), f.pos[0], dry)
+	log, err := core.ClearProvider(scope, cwdOf(f), f.pos[0], dry, f.bools["all-mcp"])
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}

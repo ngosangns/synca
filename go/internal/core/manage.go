@@ -493,6 +493,7 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 		if err := removeMcpFromAgent(a.Path, a.Agent, a.Server); err != nil {
 			return log, err
 		}
+		forgetMcpWrite(a.Path, a.Server)
 		log = append(log, fmt.Sprintf("removed mcp %s from %s (%s)", a.Server, a.Path, a.Agent))
 	}
 	return log, nil
@@ -747,11 +748,13 @@ func lookupProvider(name string) (AgentKind, bool) {
 	return 0, false
 }
 
-// ClearProvider deletes one provider's synca-managed skills and its MCP entries
-// for a scope. The canonical hub is never touched, and neither is a skill synca
-// does not own. A skills root that links to a synca home is removed as a link. MCP files keep every key that is not the server table, so a
-// Grok config or Claude settings file is not wiped.
-func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error) {
+// ClearProvider deletes what synca put in one provider for a scope: its skills,
+// and the MCP servers it added. allMcp removes every MCP server instead. The
+// canonical hub is never touched, and neither is a skill synca does not own. A
+// skills root that links to a synca home is removed as a link. MCP files keep
+// every key that is not a removed server, so a Grok config or Claude settings
+// file is not wiped.
+func ClearProvider(scope Scope, cwd, name string, dryRun, allMcp bool) ([]string, error) {
 	agent, ok := lookupProvider(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", name)
@@ -777,15 +780,20 @@ func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error)
 			return log, err
 		}
 	}
+	keptMcp := false
 	for _, r := range McpConfigPaths(scope, cwd) {
 		if r.Agent != agent {
 			continue
 		}
-		line, err := clearAgentMcp(r.Path, agent, dryRun)
+		lines, kept, err := clearAgentMcp(r.Path, agent, dryRun, allMcp)
+		log = append(log, lines...)
 		if err != nil {
 			return log, err
 		}
-		log = append(log, line)
+		keptMcp = keptMcp || kept
+	}
+	if keptMcp {
+		log = append(log, fmt.Sprintf("kept MCP servers can be removed with: synca provider clear %s --all-mcp", agent))
 	}
 	if len(log) == 0 {
 		log = append(log, "nothing to remove")
@@ -908,71 +916,68 @@ func linksIntoHome(path string, homes []string) bool {
 	return false
 }
 
-func clearAgentMcp(path string, agent AgentKind, dryRun bool) (string, error) {
+// clearAgentMcp removes from one agent config the servers synca added and has
+// not seen changed since, or every server with all. kept reports that a server
+// stayed.
+func clearAgentMcp(path string, agent AgentKind, dryRun, all bool) (log []string, kept bool, err error) {
 	if _, err := os.Lstat(path); err != nil {
-		return "mcp: nothing at " + path, nil
+		return []string{"mcp: nothing at " + path}, false, nil
 	}
-	switch agent {
-	case AgentGrok:
-		return clearGrokMcpTable(path, dryRun)
-	case AgentOpenCode:
-		return clearJSONKey(path, "mcp", dryRun)
-	default:
-		return clearJSONKey(path, "mcpServers", dryRun)
-	}
-}
-
-func clearJSONKey(path, key string, dryRun bool) (string, error) {
-	root, err := readJSONObject(path)
+	root, servers, err := readMcpTable(path, agent)
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
-	servers, _ := root[key].(map[string]any)
 	if len(servers) == 0 {
-		return "mcp: no servers in " + path, nil
+		return []string{"mcp: no servers in " + path}, false, nil
 	}
-	if !dryRun {
-		delete(root, key)
-		if err := writeJSONPretty(path, root); err != nil {
-			return "", err
-		}
-	}
+	record, recordErr := loadMcpWritten()
 	verb := "removed"
 	if dryRun {
 		verb = "would remove"
 	}
-	return fmt.Sprintf("%s %d mcp server(s) from %s", verb, len(servers), path), nil
-}
-
-func clearGrokMcpTable(path string, dryRun bool) (string, error) {
-	text, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
+	var removed []string
+	for _, name := range sortedKeys(servers) {
+		why := ""
+		switch {
+		case all:
+		case recordErr != nil:
+			why = "synca cannot read its record: " + recordErr.Error()
+		case record.hash(path, name) == "":
+			why = "synca has no record of adding it"
+		case record.hash(path, name) != mcpEntryHash(servers[name]):
+			why = "it changed after synca wrote it"
+		}
+		if why != "" {
+			log = append(log, fmt.Sprintf("kept: mcp server %q in %s: %s", name, path, why))
+			kept = true
+			continue
+		}
+		removed = append(removed, name)
+		log = append(log, fmt.Sprintf("%s mcp server %q from %s", verb, name, path))
 	}
-	if strings.TrimSpace(string(text)) == "" {
-		return "mcp: no servers in " + path, nil
+	if dryRun || len(removed) == 0 {
+		return log, kept, nil
 	}
-	var root map[string]any
-	if _, err := toml.Decode(string(text), &root); err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
+	for _, name := range removed {
+		delete(servers, name)
 	}
-	servers, _ := root["mcp_servers"].(map[string]any)
 	if len(servers) == 0 {
-		return "mcp: no servers in " + path, nil
+		delete(root, mcpTableKey(agent))
 	}
-	if !dryRun {
-		delete(root, "mcp_servers")
+	if agent == AgentGrok {
 		var sb strings.Builder
 		if err := toml.NewEncoder(&sb).Encode(root); err != nil {
-			return "", err
+			return nil, kept, err
 		}
-		if err := writeConfigFile(path, []byte(sb.String())); err != nil {
-			return "", err
-		}
+		err = writeConfigFile(path, []byte(sb.String()))
+	} else {
+		err = writeJSONPretty(path, root)
 	}
-	verb := "removed"
-	if dryRun {
-		verb = "would remove"
+	if err != nil {
+		return nil, kept, err
 	}
-	return fmt.Sprintf("%s %d mcp server(s) from %s", verb, len(servers), path), nil
+	for _, name := range removed {
+		forgetMcpWrite(path, name)
+	}
+	return log, kept, nil
 }

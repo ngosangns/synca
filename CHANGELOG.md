@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
+Behaviour changes, check scripts that rely on the old behaviour:
+
+- **Strict arguments:** every command exits 2 and writes nothing for an unknown flag, a single-dash flag such as `-agents`, a missing or empty value, a repeated flag (`--env`, `--header` and `--arg` repeat), a `true|false` flag with another value, or an extra argument. Before, `-agents claude` was ignored and the command applied to every agent, and `sync skills my-skill` synced every skill. A value that starts with `-` needs `--flag=value`. `sync hooks` now rejects `--update` and `--no-registry`.
+- **`provider clear`:** removes only the MCP servers synca added to that agent and nobody changed since; others are kept and listed with `kept:`. New `--all-mcp` removes every server, as before. synca starts recording what it adds in this release (`~/.local/state/synca/mcp-written.json`), so servers written by 0.7.0 or earlier are kept.
+- **Hooks:** an entry that was already in an agent's settings when synca first synced it (`adopt_hook`) is no longer removed or overwritten by `hooks sync`; the plan shows `keep_hook`. Entries adopted by 0.7.0 or earlier are not marked and behave as before.
+
+Also:
+
+- **CI:** runs on Ubuntu, plus one Intel macOS job; hosted macOS arm64 runners were often not acquired.
 - **Window:** readable at every width from 384 up. The list drops the Origin, then the Tokens column before it cuts a name; provider rows stack in a narrow pane; plan, install and confirm dialogs fit a small window and wrap long messages.
 
 ## 0.7.0
