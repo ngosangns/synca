@@ -232,7 +232,7 @@ func runHooks(args []string) error {
 			return failUsage(jsonOut, "usage: synca hooks trust <id>", "see: synca hooks --help")
 		}
 		id := core.NormalizeKey(f.pos[0])
-		lines, err := core.DescribeHook(id)
+		lines, shown, err := core.DescribeHook(id)
 		if err != nil {
 			return asHooksErr(false, err)
 		}
@@ -248,7 +248,7 @@ func runHooks(args []string) error {
 		if err != nil || strings.TrimSpace(answer) != "yes" {
 			return failCode(false, ExitNeedsConfirm, "not approved", "")
 		}
-		if _, err := core.TrustHook(id); err != nil {
+		if err := core.TrustHook(id, shown); err != nil {
 			return asHooksErr(false, err)
 		}
 		fmt.Printf("approved %s. Run \"synca hooks sync\" to write it to the agents.\n", id)

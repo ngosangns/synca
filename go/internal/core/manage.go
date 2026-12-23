@@ -110,6 +110,9 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 		return nil, fmt.Errorf("no project root for project scope")
 	}
 	key := skillKeyFromDir(sourceDir)
+	if !safeName(key) {
+		return nil, fmt.Errorf("invalid skill name %q in %s: it must be a single folder name", key, sourceDir)
+	}
 	canonSkill := filepath.Join(canonical, key)
 	foreign := SkillOriginalDir(scope, cwd, !remote)
 	plan := &ManagePlan{
@@ -129,6 +132,19 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 		}
 		if rootAliasesCanonical(r.Path, canonical) {
 			continue
+		}
+		link := filepath.Join(r.Path, key)
+		if st, err := os.Lstat(link); err == nil {
+			keep := false
+			if st.Mode()&os.ModeSymlink != 0 {
+				keep = !linkReplaceable(link, canonSkill, sourceDir)
+			} else if !sameFile(link, sourceDir) {
+				keep = !redundantDir(link, sourceDir)
+			}
+			if keep {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("kept: %s differs and is not overwritten (sync shows it as a conflict)", link))
+				continue
+			}
 		}
 		plan.Actions = append(plan.Actions, ManageAction{
 			Kind: "symlink_skill", Link: filepath.Join(r.Path, key), Target: canonSkill,
@@ -210,6 +226,13 @@ func PlanRemoveSkill(scope Scope, cwd, key string, agentsFilter []AgentKind, pur
 			// This agent reads the canonical dir through a symlinked root, so the path
 			// is the canonical copy itself; unlinking it would delete the skill.
 			if rootAliasesCanonical(filepath.Dir(p.Path), canonical) {
+				continue
+			}
+			// Without --purge only links and exact copies of a home go: a folder
+			// with its own content may be the only one there is.
+			if !purge && !p.IsSymlink &&
+				!redundantDir(p.Path, filepath.Join(localHome, key)) && !redundantDir(p.Path, filepath.Join(installedHome, key)) {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("kept: %s has content of its own (--purge deletes it)", p.Path))
 				continue
 			}
 			plan.Actions = append(plan.Actions, ManageAction{
@@ -346,6 +369,11 @@ func PlanRemoveMcp(scope Scope, cwd, name string, agentsFilter []AgentKind, keep
 // still run, except that a skill whose copy failed gets no link. All failures
 // are returned together with the log.
 func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, error) {
+	unlock, err := lockWrites()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var log []string
 	var failures []error
 	failedSkills := map[string]bool{}
@@ -377,7 +405,7 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 	var log []string
 	switch a.Kind {
 	case "copy_skill":
-		if err := replaceDirWithCopy(a.From, a.To); err != nil {
+		if err := replaceDirWithCopy(a.From, a.To, false); err != nil {
 			return log, err
 		}
 		log = append(log, fmt.Sprintf("copied skill %s: %s -> %s", a.SkillKey, a.From, a.To))
@@ -489,12 +517,8 @@ func removeMcpFromJSONHub(hub, server string) error {
 	if st, err := os.Stat(hub); err != nil || st.IsDir() {
 		return nil
 	}
-	text, err := os.ReadFile(hub)
+	root, err := readJSONObject(hub)
 	if err != nil {
-		return err
-	}
-	var root map[string]any
-	if err := json.Unmarshal(text, &root); err != nil {
 		return err
 	}
 	obj, ok := root["mcpServers"].(map[string]any)
@@ -554,7 +578,7 @@ func removeMcpFromGrokToml(path, server string) error {
 	if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 		return err
 	}
-	return atomicWriteFile(path, []byte(sb.String()), 0o644)
+	return writeConfigFile(path, []byte(sb.String()))
 }
 
 // ---------- convenience wrappers ----------
@@ -733,6 +757,13 @@ func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error)
 	if scope == ScopeProject && InstalledSkillsDir(scope, cwd) == "" {
 		return nil, fmt.Errorf("no project root for project scope")
 	}
+	if !dryRun {
+		unlock, err := lockWrites()
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	var log []string
 	for _, r := range SkillRoots(scope, cwd) {
 		if r.Agent != agent {
@@ -801,15 +832,9 @@ func clearAgentMcp(path string, agent AgentKind, dryRun bool) (string, error) {
 }
 
 func clearJSONKey(path, key string, dryRun bool) (string, error) {
-	text, err := os.ReadFile(path)
+	root, err := readJSONObject(path)
 	if err != nil {
 		return "", err
-	}
-	root := map[string]any{}
-	if strings.TrimSpace(string(text)) != "" {
-		if err := json.Unmarshal(text, &root); err != nil {
-			return "", fmt.Errorf("%s: %w", path, err)
-		}
 	}
 	servers, _ := root[key].(map[string]any)
 	if len(servers) == 0 {
@@ -850,7 +875,7 @@ func clearGrokMcpTable(path string, dryRun bool) (string, error) {
 		if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+		if err := writeConfigFile(path, []byte(sb.String())); err != nil {
 			return "", err
 		}
 	}

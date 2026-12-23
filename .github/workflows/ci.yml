@@ -13,6 +13,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the upgrade UAT builds the last release tag
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
@@ -25,3 +27,43 @@ jobs:
       - name: Build
         working-directory: go
         run: make build
+
+  formal:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: TLA+ models
+        run: bash formal/run-specs.sh
+      - name: Race detector
+        working-directory: go
+        run: go test -race ./...
+      - name: Model-based tests
+        working-directory: go
+        run: go test ./internal/core -run TestModel -rapid.checks=1000 -rapid.nofailfile
+      - name: Fuzz
+        run: FUZZTIME=20s bash formal/run-fuzz.sh
+
+  uat:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - name: CLI UAT
+        run: python3 -B uat/run.py --out "$RUNNER_TEMP/uat"
+      - name: Keep the recordings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uat-recordings
+          path: ${{ runner.temp }}/uat

@@ -13,7 +13,7 @@ import (
 // recorded and plans config writes for the ones that changed. Env and header
 // values come from the current hub config, so a secret is never re-asked for.
 // A server that fails is noted and the rest still plan.
-func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentKind, version string) (*ManagePlan, error) {
+func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentKind, version string, args map[string]string) (*ManagePlan, error) {
 	lockPath := McpLockPath(scope, cwd)
 	if lockPath == "" {
 		return nil, fmt.Errorf("no project root for project scope")
@@ -90,7 +90,18 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 			Env:     current.Env,
 			Headers: current.Headers,
 			Enabled: current.Enabled,
-			Args:    map[string]string{},
+		}
+		// Args are not in the lock: read them back from the config, using the
+		// installed version's declarations when the registry still serves it.
+		installed := &rec.Server
+		if entry.Version != "" && entry.Version != strings.TrimSpace(rec.Server.Version) {
+			if old, err := client.Info(ctx, entry.Source, entry.Version); err == nil {
+				installed = &old.Server
+			}
+		}
+		opts.Args = onlyDeclared(installedArgs(installed, entry.Variant, &current), &rec.Server)
+		for name, value := range args {
+			opts.Args[name] = value
 		}
 		if isPackageVariant(entry.Variant) {
 			opts.PackageType = entry.Variant

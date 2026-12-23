@@ -503,6 +503,11 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 	if len(plan.edits) == 0 {
 		return log, nil
 	}
+	unlock, err := lockWrites()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	lock, err := LoadHookLock()
 	if err != nil {
 		return nil, err

@@ -197,6 +197,8 @@ type ConflictDecisions struct {
 	Default ConflictPolicy
 	Skills  map[string]ConflictPolicy
 	Mcps    map[string]ConflictPolicy
+	// Agents limits which agents a resolved conflict is written to; nil means all.
+	Agents []AgentKind
 }
 
 func NewDecisions(def ConflictPolicy) *ConflictDecisions {

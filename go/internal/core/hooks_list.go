@@ -1,6 +1,11 @@
 package core
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"unicode"
+)
 
 // HookAgentState is where one hook stands for one agent.
 type HookAgentState struct {
@@ -104,6 +109,11 @@ func AddHook(id string, h Hook, replace, dryRun bool) (string, error) {
 	if err := ValidateHook(id, h); err != nil {
 		return "", err
 	}
+	unlock, err := lockWrites()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	hub, err := LoadHooksFile()
 	if err != nil {
 		return "", err
@@ -133,6 +143,11 @@ func (e *HookExistsError) Error() string {
 // RemoveHook deletes a hook from the hub and drops its approval. The agent
 // files are cleaned by the next `sync hooks`.
 func RemoveHook(id string, dryRun bool) error {
+	unlock, err := lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	hub, err := LoadHooksFile()
 	if err != nil {
 		return err
@@ -160,27 +175,39 @@ type HookMissingError struct{ ID string }
 
 func (e *HookMissingError) Error() string { return "no hook named " + e.ID + " in the hub" }
 
-// TrustHook records a human approval of the hook's current definition. The CLI
-// calls it only after showing the hook on a terminal.
-func TrustHook(id string) (hash string, err error) {
+// TrustHook records a human approval of the definition with hash shown, the one
+// DescribeHook returned. A hook that changed since then is not approved.
+func TrustHook(id, shown string) error {
+	unlock, err := lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	hub, err := LoadHooksFile()
 	if err != nil {
-		return "", err
+		return err
 	}
 	h, ok := hub.Hooks[id]
 	if !ok {
-		return "", &HookMissingError{ID: id}
+		return &HookMissingError{ID: id}
+	}
+	if HookHash(id, h) != shown {
+		return fmt.Errorf("hook %s changed while it was shown; nothing was approved", id)
 	}
 	trust, err := LoadTrust()
 	if err != nil {
-		return "", err
+		return err
 	}
-	hash = HookHash(id, h)
-	return hash, trust.Approve(ScopeUser.String(), id, hash)
+	return trust.Approve(ScopeUser.String(), id, shown)
 }
 
 // UntrustHook withdraws an approval.
 func UntrustHook(id string) (bool, error) {
+	unlock, err := lockWrites()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	trust, err := LoadTrust()
 	if err != nil {
 		return false, err
@@ -188,16 +215,18 @@ func UntrustHook(id string) (bool, error) {
 	return trust.Revoke(ScopeUser.String(), id)
 }
 
-// DescribeHook returns the lines a human must see before approving: what runs and when.
-func DescribeHook(id string) ([]string, error) {
+// DescribeHook returns the lines a human must see before approving, what runs
+// and when, and the hash of exactly that definition for TrustHook.
+func DescribeHook(id string) ([]string, string, error) {
 	hub, err := LoadHooksFile()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	h, ok := hub.Hooks[id]
 	if !ok {
-		return nil, &HookMissingError{ID: id}
+		return nil, "", &HookMissingError{ID: id}
 	}
+	hash := HookHash(id, h)
 	lines := []string{
 		"hook:    " + id,
 		"event:   " + h.Event,
@@ -205,7 +234,7 @@ func DescribeHook(id string) ([]string, error) {
 	if len(h.Tools) > 0 {
 		lines = append(lines, "tools:   "+joinComma(h.Tools))
 	}
-	lines = append(lines, "command: "+h.Handler.Command)
+	lines = append(lines, "command: "+visible(h.Handler.Command))
 	if len(h.Agents) > 0 {
 		lines = append(lines, "agents:  "+joinComma(h.Agents))
 	}
@@ -215,8 +244,22 @@ func DescribeHook(id string) ([]string, error) {
 	dir := HubHookDir(id)
 	if dirExists(dir) {
 		lines = append(lines, "scripts: "+dir+" (their content is part of the approval)")
+		for _, f := range hookFiles(dir) {
+			lines = append(lines, "         "+visible(f))
+		}
 	}
-	return lines, nil
+	return lines, hash, nil
+}
+
+// visible quotes a string that holds characters a terminal would act on or hide
+// (escape sequences, carriage returns, bidirectional overrides).
+func visible(s string) string {
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return strconv.QuoteToGraphic(s)
+		}
+	}
+	return s
 }
 
 func joinComma(s []string) string {

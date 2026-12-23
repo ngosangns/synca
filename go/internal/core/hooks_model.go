@@ -224,24 +224,62 @@ func HookHash(id string, h Hook) string {
 	}{id, canon})
 	sum.Write(b)
 	dir := HubHookDir(id)
-	var files []string
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			files = append(files, p)
-		}
-		return nil
-	})
-	sort.Strings(files)
-	for _, p := range files {
-		rel, _ := filepath.Rel(dir, p)
-		content, err := os.ReadFile(p)
+	for _, rel := range hookFiles(dir) {
+		content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		if err != nil {
-			continue
+			content = []byte("\x00unreadable")
 		}
-		sum.Write([]byte("\x00" + filepath.ToSlash(rel) + "\x00"))
+		sum.Write([]byte("\x00" + rel + "\x00"))
+		// A NUL in the content could pass for the next file's header, so such
+		// files also carry their length. Text scripts hash as before.
+		if bytes.IndexByte(content, 0) >= 0 {
+			fmt.Fprintf(sum, "\x00%d\x00", len(content))
+		}
 		sum.Write(content)
 	}
 	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// hookFiles lists the files a hook can run, as sorted slash paths below dir.
+// Symlinked directories are followed, dir itself included, so editing what a
+// link points at changes the hash too.
+func hookFiles(dir string) []string {
+	var files []string
+	var walk func(path, rel string, above []os.FileInfo)
+	walk = func(path, rel string, above []os.FileInfo) {
+		st, err := os.Stat(path)
+		if err != nil {
+			if rel != "" {
+				files = append(files, rel)
+			}
+			return
+		}
+		if !st.IsDir() {
+			if rel != "" {
+				files = append(files, rel)
+			}
+			return
+		}
+		for _, seen := range above {
+			if os.SameFile(seen, st) {
+				return
+			}
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			child := e.Name()
+			if rel != "" {
+				child = rel + "/" + child
+			}
+			walk(filepath.Join(path, e.Name()), child, append(above, st))
+		}
+	}
+	walk(dir, "", nil)
+	sort.Strings(files)
+	return files
 }
 
 // SaveHooksFile writes the hub atomically with stable formatting.

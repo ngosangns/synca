@@ -16,8 +16,17 @@ import (
 // A symlinked path (dotfile managers) is resolved and the real file replaced, so
 // the link survives. An existing file keeps its mode.
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	// Follow the chain by hand: a link whose target does not exist yet must
+	// stay a link, and EvalSymlinks cannot resolve it.
 	real := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+	for i := 0; i < 40; i++ {
+		dest, ok := linkDestination(real)
+		if !ok {
+			break
+		}
+		real = dest
+	}
+	if resolved, err := filepath.EvalSymlinks(real); err == nil {
 		real = resolved
 	}
 	if st, err := os.Stat(real); err == nil {

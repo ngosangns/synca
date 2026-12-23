@@ -39,16 +39,28 @@ func parseFlags(args []string, boolFlags map[string]bool) *flags {
 		}
 		name := a[2:]
 		var val string
+		hasValue := false
 		if eq := strings.IndexByte(name, '='); eq >= 0 {
-			val = name[eq+1:]
+			val, hasValue = name[eq+1:], true
 			name = name[:eq]
 		}
 		f.flagOrder = append(f.flagOrder, name)
 		if boolFlags[name] {
-			f.bools[name] = val == "" || val == "true"
+			// A value that is not a clear "no" keeps --dry-run on: a typo must
+			// never turn a preview into a change. Other flags need a clear "yes".
+			switch strings.ToLower(val) {
+			case "", "true", "1", "yes":
+				f.bools[name] = true
+			case "false", "0", "no":
+				f.bools[name] = false
+			default:
+				f.bools[name] = name == "dry-run"
+			}
 			continue
 		}
-		if val == "" && i+1 < len(args) {
+		// A following --flag is never this flag's value: swallowing it would
+		// drop --dry-run and turn a preview into a change.
+		if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 			val = args[i+1]
 			i++
 		}
@@ -91,7 +103,7 @@ func allow(names ...string) map[string]bool {
 
 func (f *flags) boolVal(name string) *bool {
 	if v, ok := f.vals[name]; ok {
-		b := v == "true" || v == "yes" || v == "1"
+		b := v == "" || v == "true" || v == "yes" || v == "1"
 		return &b
 	}
 	return nil
@@ -288,7 +300,7 @@ func printMcpHelp() {
   synca mcp list [--scope user|project] [--cwd <dir>] [--json] [--reveal]
   synca mcp add <name> [--transport --command --url --env KEY=VAL --header NAME=VAL --enabled --scope --cwd --agents --dry-run --json]
   synca mcp remove <name> [--scope --cwd --agents --keep-hub --yes --dry-run --json]
-  synca mcp update [names...] [--version V] [--scope --cwd --agents --dry-run --json]
+  synca mcp update [names...] [--version V] [--arg NAME=VAL] [--scope --cwd --agents --dry-run --json]
   synca mcp probe [names...] [--scope --cwd --timeout SECONDS --json]
   synca mcp search <query> [--limit N] [--cursor C] [--json]
   synca mcp browse [--limit N] [--cursor C] [--json]
@@ -627,7 +639,7 @@ func mcpAllow(sub string) map[string]bool {
 	case "remove":
 		return allow("scope", "cwd", "agents", "keep-hub", "yes", "dry-run", "json", "help")
 	case "update":
-		return allow("scope", "cwd", "agents", "version", "dry-run", "json", "help")
+		return allow("scope", "cwd", "agents", "version", "arg", "dry-run", "json", "help")
 	case "probe":
 		return allow("scope", "cwd", "timeout", "json", "help")
 	case "search", "browse":
@@ -796,6 +808,7 @@ func runSync(args []string) error {
 			return writeSyncJSON(plan, policy.String(), true, nil, hd)
 		}
 		decisions := core.NewDecisions(policy)
+		decisions.Agents = filter
 		log, err := core.ApplyPlan(plan, cwd, scope, decisions)
 		if err != nil {
 			return applyFailed(jsonOut, log, err)
@@ -822,6 +835,7 @@ func runSync(args []string) error {
 	if err != nil {
 		return asCommandErr(false, err)
 	}
+	decisions.Agents = filter
 	if dry {
 		fmt.Printf("(dry-run; no changes) on-conflict=%s\n", decisions.Default.String())
 		if withHooks {

@@ -29,4 +29,4 @@ Out of scope: a command palette, an extension host, collaboration, editing file 
 
 ## GitHub
 
-`ci.yml` vets, tests, and builds the Go module. `release.yml` publishes the one darwin-arm64 asset.
+`ci.yml` vets, tests, and builds the Go module, runs the formal checks and the CLI UAT. The window is checked locally (`task uat:window`): its `ns-ui` dependency needs repository access the runner does not have. `release.yml` publishes the one darwin-arm64 asset.

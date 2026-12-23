@@ -126,9 +126,18 @@ type Resolved struct {
 // ResolveSkillSource resolves a source to one skill directory. A remote
 // source is cloned into a temporary directory that Cleanup removes.
 func ResolveSkillSource(src string) (*Resolved, error) {
+	return ResolveNamedSkill(src, "")
+}
+
+// ResolveNamedSkill is ResolveSkillSource with one skill picked by name. The
+// name is kept apart from src because "@name" only parses after owner/repo.
+func ResolveNamedSkill(src, skill string) (*Resolved, error) {
 	spec, err := ParseSource(src)
 	if err != nil {
 		return nil, err
+	}
+	if skill != "" {
+		spec.Skill = skill
 	}
 	if spec.Local {
 		path := spec.Path
@@ -142,7 +151,12 @@ func ResolveSkillSource(src string) (*Resolved, error) {
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("skill source not found: %s", path)
 		}
-		dir, err := findSkillDir(path)
+		var dir string
+		if spec.Skill != "" {
+			dir, err = (&Repo{Root: path}).pick(spec.Skill)
+		} else {
+			dir, err = findSkillDir(path)
+		}
 		if err != nil {
 			return nil, err
 		}

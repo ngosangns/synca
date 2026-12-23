@@ -741,6 +741,7 @@ fn detail_section(
                 div()
                     .min_w(px(0.))
                     .text_lg()
+                    .text_color(theme.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(if info.title.is_empty() {
                         info.name.clone()

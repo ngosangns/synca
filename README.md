@@ -147,6 +147,10 @@ synca skills remove my-skill --purge --yes
 
 Remote sources are cloned with `git clone --depth 1` into a temp dir that is removed afterwards. `git` must be installed. A skill's key is its `SKILL.md` `name`, not the folder name; `remove` works on that key.
 
+#### What synca will not replace
+
+An agent folder that holds its own content (not an exact copy of the skill) is kept by `install`, `sync` and `remove` without `--purge`, and the plan notes it. `keep-source`, `keep-target` and `--purge` are the ways to replace or delete it. Every folder or config synca replaces or removes is first copied to `~/.local/state/synca/backups/<time>/<original path>`. Writing commands take one lock, so two synca runs never interleave.
+
 #### Origin: remote or local
 
 Every skill in `skills list --json` has `origin`, `source` and `source_type`. `origin` is `remote` when the skills lock file records a GitHub or Git source for the skill, and `local` for everything else. The window shows the same value as a badge.
@@ -231,7 +235,7 @@ synca mcp import https://example.com/mcp-catalog.json --yes
 
 The installed key is the last segment of the registry name (`ai.2kw/mcp-server` is `mcp-server`); `--name` overrides it. Applying over an existing key needs `--force`, while a dry-run adds a note instead of failing. `--env KEY=VAL` fills a declared variable before its literal value and default; `--arg NAME=VAL` fills an argument (a named flag uses its name without dashes, a positional one uses its `valueHint` or `argN`). Required env vars, variables and arguments without a value exit 2 and list only names. `--header NAME=VAL` fills a remote header: it overrides a registry header value and satisfies a required header (missing ones exit 2 with names only); an optional header without a value is skipped with a note, and a secret-looking one is shown masked in the plan. A successful install records its registry source in the MCP lock file. `--dry-run` still fetches the registry, it only writes nothing. sse keeps the same rule as `mcp add`: it becomes `http` unless the URL ends in `/sse`, and the plan says so.
 
-`mcp update [names...] [--version V]` re-reads the recorded registry source of each server and reinstalls the current version: env and header values already in the config are kept, a changed version is planned as an update (`upsert_mcp_hub`, `write_mcp_agent`, `record_mcp_origin`), an identical fingerprint reports `up to date:` and a server without a recorded source errors with its name. A newly required env var without a value asks for `--env KEY=VAL` and that server is left out of the plan. `--dry-run` and `--json` behave like `mcp add`.
+`mcp update [names...] [--version V] [--arg NAME=VAL]` re-reads the recorded registry source of each server and reinstalls the current version: env, header and argument values already in the config are kept (`--arg` sets a new one, for a single server), a changed version is planned as an update (`upsert_mcp_hub`, `write_mcp_agent`, `record_mcp_origin`), an identical fingerprint reports `up to date:` and a server without a recorded source errors with its name. A newly required env var without a value asks for `--env KEY=VAL` and that server is left out of the plan. `--dry-run` and `--json` behave like `mcp add`.
 
 `mcp probe [names...]` connects to each server (initialize, then `tools/list`, `resources/list` and `prompts/list`) and estimates its context cost: every definition serialized as JSON, bytes / 4. Streamable HTTP, legacy SSE and stdio transports are supported — stdio commands run locally. Disabled servers are skipped. Each server gets `--timeout` seconds (default 15) and four servers run at once. Results are cached in `.mcp-probe.json` keyed by a config fingerprint, so `mcp list` serves them until the config changes; `mcp list --json` then carries `tokens`, `probed_at`, `probe_ok` and `probe_error`. A failed server is a row in the output, not a command failure. The cache holds measurements only — no env, header or URL secret values.
 
@@ -267,7 +271,7 @@ Action kinds for skills and MCP: `ensure_canonical_copy`, `symlink_skill`, `unli
 | `keep-source` | Prefer canonical / Agents (or first) content; overwrite others + symlink/write. Needs `--yes` off a TTY |
 | `keep-target` | Prefer the first agent copy whose content differs from the source; promote it to the hub and sync out. Needs `--yes` off a TTY |
 
-Never silent overwrite. A dry-run does not need `--yes`.
+Never silent overwrite. A dry-run does not need `--yes`. `--agents` also limits which agent copies a conflict policy replaces.
 
 ### Hooks
 
@@ -441,6 +445,22 @@ Hook files (user scope only):
 | Claude | `~/.claude/settings.json` | Shared; only the top-level `hooks` member is edited |
 | Grok | `~/.grok/hooks/synca.json` | Owned by synca |
 | Devin | `~/.config/devin/config.json` | Shared; only the top-level `hooks` member is edited |
+
+## Checks
+
+Every check runs against a temporary `HOME`. Each bot writes `summary.md`, `summary.json` and `run.log` outside the repository (`$UAT_RESULTS_DIR`, else `~/synca-uat/results`).
+
+```bash
+task test                                  # go vet, go test
+task formal                                # model-based tests, TLA+ (needs Java), fuzzing
+task uat                                   # recorded CLI UAT
+task uat:window                            # window tests and recorded window UAT (macOS desktop)
+task check                                 # all of the above
+node bots/run-bot.mjs --role upgrade       # state from the last release
+node bots/run-bot.mjs --report             # past runs
+```
+
+[formal/README.md](formal/README.md) lists the invariants and what is not covered. [uat/README.md](uat/README.md) describes the UAT.
 
 ## Window
 

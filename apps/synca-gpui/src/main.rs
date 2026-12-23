@@ -2792,21 +2792,13 @@ fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
                     cx.listener(|this, _, _, cx| this.open_install(InstallTab::Skill, cx)),
                 )))
                 .child(sync_cell(sidebar_button(
-                    "reload",
-                    "refresh",
-                    "Reload",
-                    "Reload",
-                    None,
-                    cx.listener(|this, _, _, cx| this.reload(cx)),
-                )))
-                .child(sync_cell(sidebar_button(
                     "sync-all",
                     "sync",
                     "Sync all",
                     "Confirm, then sync every skill and MCP server to the enabled agents",
                     None,
                     cx.listener(|this, _, _, cx| this.ask_sync_all(cx)),
-                ))),
+                )))
         )
         .child(
             div()
@@ -2825,10 +2817,25 @@ fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
                 .child(sync_cell(sidebar_button(
                     "check-mcp-updates",
                     "search",
-                    "Check MCP updates",
+                    "MCP updates",
                     "Check MCP servers installed from the registry for newer versions (preview first)",
                     None,
                     cx.listener(|this, _, _, cx| this.plan_mcp_updates(Vec::new(), cx)),
+                )))
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(sync_cell(sidebar_button(
+                    "reload",
+                    "refresh",
+                    "Reload",
+                    "Reload",
+                    None,
+                    cx.listener(|this, _, _, cx| this.reload(cx)),
                 )))
                 .child(sync_cell(sidebar_button(
                     "restore-lock",
@@ -2837,7 +2844,7 @@ fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
                     "Reinstall the skills the lock file records (preview first)",
                     None,
                     cx.listener(|this, _, _, cx| this.plan_restore(cx)),
-                ))),
+                )))
         )
 }
 

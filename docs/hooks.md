@@ -112,6 +112,9 @@ Type "yes" to approve it:
 
 - It requires stdin to be a terminal. There is no `--yes`, environment variable, or non-interactive bypass; off a terminal it exits 6.
 - Typing anything other than `yes` cancels with exit 6. A dry-run never asks.
+- The prompt lists each script file and quotes control characters, so nothing can be hidden by the terminal.
+- The approval covers exactly what was shown: if the hook or a script changes while the prompt waits, nothing is approved.
+- The hash follows symlinked script directories.
 - Approvals are per machine, per hook and per hash. They are not committed and do not travel to another machine.
 - An agent (including a coding agent using the bundled skill) must not run `synca hooks trust`. A human runs it.
 - `synca hooks untrust <id>` withdraws the approval. Existing agent entries are **not** deleted; the next sync reports them as `untrusted`. To remove them, use `synca hooks remove <id>` then `synca hooks sync`.

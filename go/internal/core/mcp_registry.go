@@ -543,7 +543,7 @@ func (r *registryResolver) resolveArguments(decls []mcpregistry.Argument) ([]str
 			r.posIndex++
 			key = strings.TrimSpace(d.ValueHint)
 			if !registryArgKeyRe.MatchString(key) {
-				key = fmt.Sprintf("arg%d", r.posIndex)
+				key = fmtArgKey(r.posIndex)
 			}
 		default:
 			return nil, fmt.Errorf("registry declares an unsupported argument type %q", d.Type)
@@ -670,3 +670,5 @@ func substituteRegistryVars(s string, vars map[string]string) (string, []string)
 	})
 	return out, missing
 }
+
+func fmtArgKey(position int) string { return fmt.Sprintf("arg%d", position) }

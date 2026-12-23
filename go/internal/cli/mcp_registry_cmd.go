@@ -266,7 +266,14 @@ func runMcpUpdate(f *flags, jsonOut bool) error {
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}
-	plan, err := core.PlanUpdateMcp(scope, cwdOf(f), f.pos, filter, version)
+	args, err := parseArgPairs(f.lists["arg"])
+	if err != nil {
+		return failUsage(jsonOut, err.Error(), "see: synca mcp --help")
+	}
+	if len(args) > 0 && len(f.pos) != 1 {
+		return failUsage(jsonOut, "--arg needs a single server name", "see: synca mcp --help")
+	}
+	plan, err := core.PlanUpdateMcp(scope, cwdOf(f), f.pos, filter, version, args)
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}

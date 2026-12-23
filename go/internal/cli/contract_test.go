@@ -19,6 +19,15 @@ import (
 
 func TestMain(m *testing.M) {
 	stdinIsTerminal = func() bool { return false }
+	// A test that forgets its own HOME must not reach the developer's files.
+	home, err := os.MkdirTemp("", "synca-test-home-*")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	for _, k := range []string{"XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
+		os.Unsetenv(k)
+	}
 	// Tests must never consult the developer's app preferences.
 	bin, err := os.MkdirTemp("", "synca-test-defaults-")
 	if err != nil {

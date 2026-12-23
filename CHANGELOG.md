@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Your files:** `install`, `sync` and `skills remove` without `--purge` keep an agent folder that holds its own content. Replaced or removed folders and configs are backed up under `~/.local/state/synca/backups/`. Writing commands are serialized by a lock.
+- **Fixed, data loss:** a skill name such as `../../x` could write outside the skill folders; sync could delete a skill when one home was a symlink to the other, or drop symlinks inside a folder it adopted; conflict resolution could delete the only copy behind a link, ignored `--agents`, and could leave the conflict in place.
+- **Fixed, configs:** concurrent writes lost entries; unknown keys and large integers survive a rewrite; Grok env is updated by `mcp add`; a dangling config symlink stays a symlink; new files with credentials are 0600.
+- **Fixed, flags:** `--enabled --dry-run` wrote every config, bare `--enabled` disabled the server, and `--dry-run=yes` applied. `skills use --skill` works with folders and Git URLs.
+- **Fixed, hooks and secrets:** approval could cover a command other than the one shown; symlinked script folders were outside the hash; more secret shapes are masked.
+- **Fixed, MCP registry:** `mcp update` keeps argument and URL-variable values (servers with a required argument could not update) and accepts `--arg`. `mcp update` and `--header` are now in `synca schema`.
+- **Window:** the skill and server titles in the registry detail panes are readable, and the sidebar buttons show their labels.
+- **Checks:** TLA+ models, model-based and fuzz tests, CLI and window UAT, and `bots/run-bot.mjs`.
+
 - **Logging:** `--verbose`, `--debug`, `--log-level`, `--log-file` and `SYNCA_LOG`, `SYNCA_DEBUG`, `SYNCA_LOG_FILE` turn on diagnostics on stderr (and an optional 0600 file, rotated at 5 MiB). Stdout and `--json` are unchanged. Secrets are masked. The default level is `warn` and prints nothing new. See README, "Logging and debugging".
 
 ## 0.6.3
