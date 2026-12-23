@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,7 +15,7 @@ import (
 
 // Version is the release the updater compares with GitHub tags. It matches the
 // repo-root VERSION file; release tooling refuses a tag that does not.
-const Version = "0.6.3"
+const Version = "0.8.0"
 
 // ---------- Scope ----------
 
@@ -62,18 +63,45 @@ func AllAgents() []AgentKind {
 	}
 }
 
-func ParseAgentList(s string) []AgentKind {
+// NoAgents is the --agents value that selects no agent: only the hub changes.
+const NoAgents = "none"
+
+// ParseAgentList reads an --agents value. A name it does not know is an error,
+// never skipped: dropping it would widen the command to agents nobody named.
+// "none" alone is an empty, non-nil list.
+func ParseAgentList(s string) ([]AgentKind, error) {
+	if strings.EqualFold(strings.TrimSpace(s), NoAgents) {
+		return []AgentKind{}, nil
+	}
 	var out []AgentKind
+next:
 	for _, p := range strings.Split(s, ",") {
 		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
 		for _, a := range AllAgents() {
 			if a.String() == p {
 				out = append(out, a)
-				break
+				continue next
 			}
 		}
+		return nil, fmt.Errorf("unknown agent %q in --agents (%s)", p, agentChoices())
 	}
-	return out
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--agents needs an agent name (%s)", agentChoices())
+	}
+	return out, nil
+}
+
+func agentChoices() string {
+	var names []string
+	for _, a := range AllAgents() {
+		if a != AgentAgents {
+			names = append(names, a.String())
+		}
+	}
+	return "use " + strings.Join(names, ", ") + ", or none"
 }
 
 func agentIn(a AgentKind, filter []AgentKind) bool {
@@ -197,6 +225,8 @@ type ConflictDecisions struct {
 	Default ConflictPolicy
 	Skills  map[string]ConflictPolicy
 	Mcps    map[string]ConflictPolicy
+	// Agents limits which agents a resolved conflict is written to; nil means all.
+	Agents []AgentKind
 }
 
 func NewDecisions(def ConflictPolicy) *ConflictDecisions {

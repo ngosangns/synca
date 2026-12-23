@@ -24,11 +24,20 @@ var secretFragments = []string{
 // assignKey matches an env name or a short flag (KEY, --key, -key).
 var assignKey = regexp.MustCompile(`^-{0,2}[A-Za-z_][A-Za-z0-9_-]*$`)
 
-// inlineAssign matches KEY=value or --key=value after a boundary.
-var inlineAssign = regexp.MustCompile(`(^|[\s"'])(-{0,2}[A-Za-z_][A-Za-z0-9_-]*)=([^\s"']+)`)
+// inlineAssign matches KEY=value or --key=value after a boundary. The value may
+// be quoted.
+var inlineAssign = regexp.MustCompile(`(^|[\s"';|(])(-{0,2}[A-Za-z_][A-Za-z0-9_-]*)=("[^"]*"|'[^']*'|[^\s"']+)`)
 
-// inlineURL matches scheme://user:password@ and keeps the user.
-var inlineURL = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:\s/@]+):([^@\s/]+)@`)
+// queryAssign matches ?key=value and &key=value in a URL.
+var queryAssign = regexp.MustCompile(`([?&])([A-Za-z_][A-Za-z0-9_.-]*)=([^&#\s"']+)`)
+
+// headerAssign matches "Name: value" at the start of an argument or a quoted
+// string, the way -H passes a header.
+var headerAssign = regexp.MustCompile(`(^|["'])([A-Za-z0-9_-]+)(:[ \t]+)([^\s"'$][^"'\r\n]*)`)
+
+// inlineURL matches scheme://user:password@ and keeps the user. The password
+// runs to the last "@" of the authority.
+var inlineURL = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:\s/@?#]+):([^\s/?#"']+)@`)
 
 // IsSecretKey reports whether name is a secret key under the agent CLI contract.
 func IsSecretKey(name string) bool {
@@ -56,10 +65,15 @@ func MaskURL(raw string) string {
 	if !ok || !validScheme(scheme) {
 		return raw
 	}
-	userinfo, tail, ok := strings.Cut(rest, "@")
-	if !ok {
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
 		return raw
 	}
+	userinfo, tail := rest[:at], rest[at+1:]
 	user, password, ok := strings.Cut(userinfo, ":")
 	if !ok || password == "" {
 		return raw
@@ -177,7 +191,9 @@ func maskSecretsInString(s string) string {
 		return masked
 	}
 	s = maskAuthHeader(s)
+	s = maskHeaders(s)
 	s = maskInlineAssignments(s)
+	s = maskQuery(s)
 	s = maskInlineURLs(s)
 	return MaskURL(s)
 }
@@ -190,7 +206,7 @@ func maskWholeAssignment(text string) (string, bool) {
 	if secretName(key) {
 		return key + "=" + SecretMask, true
 	}
-	return key + "=" + MaskURL(value), true
+	return key + "=" + maskSecretsInString(value), true
 }
 
 func maskAuthHeader(s string) string {
@@ -212,13 +228,35 @@ func maskAuthHeader(s string) string {
 func maskInlineAssignments(s string) string {
 	return inlineAssign.ReplaceAllStringFunc(s, func(match string) string {
 		parts := inlineAssign.FindStringSubmatch(match)
-		if len(parts) != 4 {
-			return match
-		}
+		value := parts[3]
 		if secretName(parts[2]) {
+			// $NAME and "$NAME" read the secret at run time: nothing to hide.
+			if strings.HasPrefix(strings.Trim(value, `"'`), "$") {
+				return match
+			}
 			return parts[1] + parts[2] + "=" + SecretMask
 		}
-		return parts[1] + parts[2] + "=" + MaskURL(parts[3])
+		return parts[1] + parts[2] + "=" + MaskURL(value)
+	})
+}
+
+func maskQuery(s string) string {
+	return queryAssign.ReplaceAllStringFunc(s, func(match string) string {
+		parts := queryAssign.FindStringSubmatch(match)
+		if !secretName(parts[2]) || strings.HasPrefix(parts[3], "$") {
+			return match
+		}
+		return parts[1] + parts[2] + "=" + SecretMask
+	})
+}
+
+func maskHeaders(s string) string {
+	return headerAssign.ReplaceAllStringFunc(s, func(match string) string {
+		parts := headerAssign.FindStringSubmatch(match)
+		if !secretName(parts[2]) {
+			return match
+		}
+		return parts[1] + parts[2] + parts[3] + SecretMask
 	})
 }
 

@@ -195,9 +195,11 @@ var valuePatterns = []struct {
 }{
 	{regexp.MustCompile(`(?i)(authorization:\s*)(bearer|basic|token)?\s*[^\s,;"']+`), "${1}${2} " + Mask},
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}`), "${1} " + Mask},
-	{regexp.MustCompile(`(?i)(://[^/\s:@]*:)[^/\s@]+@`), "${1}" + Mask + "@"},
+	{regexp.MustCompile(`(?i)(://[^/\s:@?#]*:)[^/\s?#"']+@`), "${1}" + Mask + "@"},
 	{regexp.MustCompile(`(?i)(--?[a-z-]*(?:token|secret|password|api-?key|key)[a-z-]*[= ])[^\s"']+`), "${1}" + Mask},
 	{regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_?KEY|KEY)[A-Z0-9_]*=)[^\s"']+`), "${1}" + Mask},
+	{regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_?KEY|KEY)[A-Z0-9_]*=|--?[a-z-]*(?:token|secret|password|api-?key|key)[a-z-]*[= ])("[^"]*"|'[^']*')`), "${1}" + Mask},
+	{regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:token|secret|password|api[-_]?key)[a-z0-9_-]*:[ \t]+)[^\s"']+`), "${1}" + Mask},
 	{regexp.MustCompile(`(?i)([?&](?:access_token|token|api_?key|key|secret|password|sig|signature)=)[^&\s"']+`), "${1}" + Mask},
 	{regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})\b`), Mask},
 }

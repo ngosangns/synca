@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -138,7 +139,12 @@ func PlanSyncSkills(scope Scope, cwd string, agentsFilter []AgentKind, onlyKey s
 			}
 		}
 
+		// A dead or missing canonical entry is replaced by a real copy first.
+		create := false
 		if _, err := os.Lstat(canonSkill); os.IsNotExist(err) || isDanglingLink(canonSkill) {
+			create = true
+		}
+		if create {
 			plan.Actions = append(plan.Actions, SyncAction{
 				Kind: "ensure_canonical_copy", From: sourceReal, To: canonSkill, SkillKey: skill.Key,
 			})
@@ -152,64 +158,52 @@ func PlanSyncSkills(scope Scope, cwd string, agentsFilter []AgentKind, onlyKey s
 			}
 		}
 
-		foreignSkill := filepath.Join(foreign, skill.Key)
-		if shouldDropForeign(foreignSkill, canonSkill, source, sourceReal) {
-			plan.Actions = append(plan.Actions, SyncAction{
-				Kind: "unlink_skill", Path: foreignSkill, SkillKey: skill.Key,
-			})
+		// compare is what a second copy must equal to be redundant.
+		compare := canonSkill
+		if _, err := os.Stat(canonSkill); err != nil {
+			compare = sourceReal
 		}
+		foreignSkill := filepath.Join(foreign, skill.Key)
+		drop := shouldDropForeign(foreignSkill, canonSkill, compare, create)
 		for _, t := range skillSyncTargets(scope, cwd, canonical, foreign, agentsFilter) {
 			link := filepath.Join(t.Path, skill.Key)
-			if _, err := os.Lstat(link); err == nil {
-				if fi, err := os.Lstat(link); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-					if tgt, err := os.Readlink(link); err == nil {
-						resolved := tgt
-						if !filepath.IsAbs(resolved) {
-							resolved = filepath.Join(t.Path, tgt)
-						}
-						if canonSame(resolved, canonSkill) || tgt == canonSkill {
-							plan.Actions = append(plan.Actions, SyncAction{
-								Kind: "skip_same", Path: link, SkillKey: skill.Key,
-								Reason: fmt.Sprintf("already linked for %s", t.Agent),
-							})
-							continue
-						}
-						// A dead link holds no content, so replacing it loses nothing. If it
-						// already points at the canonical path, that path is restored above.
-						if isDanglingLink(link) && filepath.Clean(resolved) == filepath.Clean(canonSkill) {
-							plan.Actions = append(plan.Actions, SyncAction{
-								Kind: "skip_same", Path: link, SkillKey: skill.Key,
-								Reason: fmt.Sprintf("already linked for %s", t.Agent),
-							})
-							continue
-						}
-						// A live link to the other home still names this skill. Point it
-						// at the home that owns the skill. Content already matched, or
-						// this would have been a conflict.
-						plan.Actions = append(plan.Actions, SyncAction{
-							Kind: "symlink_skill", Link: link, Target: canonSkill,
-							SkillKey: skill.Key, Agent: t.Agent.String(),
-						})
-						continue
-					}
-				}
-				if st, lerr := os.Lstat(link); lerr == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() &&
-					relinkRealSkill(link, canonSkill, source, sourceReal) {
-					plan.Actions = append(plan.Actions, SyncAction{
-						Kind: "symlink_skill", Link: link, Target: canonSkill,
-						SkillKey: skill.Key, Agent: t.Agent.String(),
-					})
-					continue
-				}
+			keep := func(reason string) {
 				plan.Actions = append(plan.Actions, SyncAction{
-					Kind: "skip_same", Path: link, SkillKey: skill.Key,
-					Reason: fmt.Sprintf("path exists for %s (not overwriting; resolve manually)", t.Agent),
+					Kind: "skip_same", Path: link, SkillKey: skill.Key, Reason: reason,
 				})
-				continue
 			}
+			relink := func() {
+				plan.Actions = append(plan.Actions, SyncAction{
+					Kind: "symlink_skill", Link: link, Target: canonSkill,
+					SkillKey: skill.Key, Agent: t.Agent.String(),
+				})
+			}
+			differs := fmt.Sprintf("path exists for %s (not overwriting; resolve manually)", t.Agent)
+			st, err := os.Lstat(link)
+			switch {
+			case err != nil:
+				relink()
+			case st.Mode()&os.ModeSymlink != 0:
+				dest, _ := linkDestination(link)
+				switch {
+				// A dead link to the canonical path is healed by restoring that path.
+				case directLink(dest, canonSkill):
+					keep(fmt.Sprintf("already linked for %s", t.Agent))
+				case linkReplaceable(link, canonSkill, compare):
+					relink()
+				default:
+					keep(differs)
+				}
+			case movable(link, compare):
+				relink()
+			default:
+				keep(differs)
+			}
+		}
+		// Last, so the agent links no longer go through the copy being dropped.
+		if drop {
 			plan.Actions = append(plan.Actions, SyncAction{
-				Kind: "symlink_skill", Link: link, Target: canonSkill,
-				SkillKey: skill.Key, Agent: t.Agent.String(),
+				Kind: "unlink_skill", Path: foreignSkill, SkillKey: skill.Key,
 			})
 		}
 	}
@@ -300,11 +294,6 @@ func preferMcp(p []McpPresence, hub string) *McpPresence {
 	return &p[0]
 }
 
-// relinkRealSkill reports whether a real skill directory should become a
-// symlink to the store. Equal full trees are safe to replace. HashSkillDir
-// hashes only SKILL.md, so it would drop extra files. When the store does
-// not exist yet, only the directory that supplies the copy is linked, after
-// that copy runs.
 func skillSyncTargets(scope Scope, cwd, canonical, foreign string, agentsFilter []AgentKind) []agentPath {
 	var targets []agentPath
 	for _, r := range SkillRoots(scope, cwd) {
@@ -336,36 +325,21 @@ func mcpSyncWriters(scope Scope, cwd, hub, foreign string, agentsFilter []AgentK
 	return writers
 }
 
-func shouldDropForeign(link, canonSkill string, source *SkillPresence, sourceReal string) bool {
+// shouldDropForeign reports whether the copy in the other home is redundant.
+// creating says the canonical entry is about to become a real copy, so what it
+// points through now does not matter.
+func shouldDropForeign(link, canonSkill, compare string, creating bool) bool {
 	fi, err := os.Lstat(link)
 	if err != nil {
 		return false
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return true
-	}
-	if !fi.IsDir() {
+	if !creating && (dependsOn(canonSkill, link) || dependsOn(compare, link) && !pathsEqual(link, compare)) {
 		return false
 	}
-	if st, err := os.Stat(canonSkill); err == nil && st.IsDir() {
-		return hashTree(link, false) == hashTree(canonSkill, false)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return isDanglingLink(link) || canonSame(link, canonSkill) || sameTree(link, compare)
 	}
-	from := source.Path
-	if source.IsSymlink {
-		from = sourceReal
-	}
-	return pathsEqual(link, from)
-}
-
-func relinkRealSkill(link, canonSkill string, source *SkillPresence, sourceReal string) bool {
-	if st, err := os.Stat(canonSkill); err == nil && st.IsDir() {
-		return hashTree(link, false) == hashTree(canonSkill, false)
-	}
-	from := source.Path
-	if source.IsSymlink {
-		from = sourceReal
-	}
-	return pathsEqual(link, from)
+	return movable(link, compare)
 }
 
 func PlanSyncMcp(scope Scope, cwd string, agentsFilter []AgentKind, onlyKey string) (*SyncPlan, error) {
@@ -434,6 +408,11 @@ func findMcpAtPath(p []McpPresence, path string) *McpPresence {
 // would replace the agent's real directory), and all failures are returned
 // together with the log of what did happen.
 func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecisions) ([]string, error) {
+	unlock, err := lockWrites()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var log []string
 	var failures []error
 	failedSkills := map[string]bool{}
@@ -483,7 +462,7 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 			if entry == nil {
 				return append(out, fmt.Sprintf("conflict skill missing from inventory: %s", a.SkillKey)), nil
 			}
-			return resolveSkillConflict(scope, cwd, entry, decisions.ForSkill(a.SkillKey))
+			return resolveSkillConflict(scope, cwd, entry, decisions.ForSkill(a.SkillKey), decisions.Agents)
 		case "conflict_mcp":
 			if decisions.ForMcp(a.Server) == ConflictSkip {
 				return append(out, fmt.Sprintf("conflict skipped (mcp): %s", a.Server)), nil
@@ -492,7 +471,7 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 			if entry == nil {
 				return append(out, fmt.Sprintf("conflict mcp missing from inventory: %s", a.Server)), nil
 			}
-			return resolveMcpConflict(scope, cwd, entry, decisions.ForMcp(a.Server))
+			return resolveMcpConflict(scope, cwd, entry, decisions.ForMcp(a.Server), decisions.Agents)
 		case "skip_same", "skip_mcp_same":
 			out = append(out, fmt.Sprintf("skip %s: %s", a.Path, a.Reason))
 		case "ensure_canonical_copy":
@@ -500,7 +479,7 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 			if s, ok := skillSource[a.SkillKey]; ok {
 				src = s
 			}
-			if err := replaceDirWithCopy(src, a.To); err != nil {
+			if err := replaceDirWithCopy(src, a.To, true); err != nil {
 				return out, err
 			}
 			out = append(out, fmt.Sprintf("copied %s -> %s", src, a.To))
@@ -508,6 +487,18 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 			err := ForceSymlink(a.Link, a.Target, a.Agent, &out)
 			return out, err
 		case "unlink_skill":
+			// Checked again here: the copy this relies on was made by an earlier step.
+			entry := skillByKey[a.SkillKey]
+			if entry == nil {
+				return out, nil
+			}
+			canonSkill := filepath.Join(SkillOriginalDir(scope, cwd, skillIsRemote(entry.Origin)), a.SkillKey)
+			if !shouldDropForeign(a.Path, canonSkill, canonSkill, false) {
+				return append(out, "kept "+a.Path+": it is not an exact copy of "+canonSkill), nil
+			}
+			if user := neededBy(scope, cwd, a.Path); user != "" {
+				return append(out, "kept "+a.Path+": "+user+" is reached through it"), nil
+			}
 			if err := RemovePath(a.Path); err != nil {
 				return out, err
 			}
@@ -521,6 +512,10 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 			norm := mcpSource[a.Server]
 			if norm == nil {
 				return append(out, fmt.Sprintf("no source mcp for %s", a.Server)), nil
+			}
+			// A hub entry that already says the same is the user's file: leave it.
+			if hubHas(a.Hub, a.Server, norm) {
+				return out, nil
 			}
 			if err := UpsertMcpJSONHub(a.Hub, a.Server, norm); err != nil {
 				return out, err
@@ -582,7 +577,7 @@ func pickSkillWinner(entry *SkillEntry, policy ConflictPolicy, canonical string)
 		// First copy whose content differs from the source. A symlink to the
 		// canonical copy has the same hash and would silently keep the source.
 		for i := range entry.Presence {
-			if entry.Presence[i].ContentHash != source.ContentHash {
+			if h := entry.Presence[i].ContentHash; h != source.ContentHash && h != HashDangling {
 				return &entry.Presence[i]
 			}
 		}
@@ -607,7 +602,7 @@ func pickMcpWinner(entry *McpEntry, policy ConflictPolicy, hub string) *McpPrese
 	return nil
 }
 
-func resolveSkillConflict(scope Scope, cwd string, entry *SkillEntry, policy ConflictPolicy) ([]string, error) {
+func resolveSkillConflict(scope Scope, cwd string, entry *SkillEntry, policy ConflictPolicy, agents []AgentKind) ([]string, error) {
 	var log []string
 	remote := skillIsRemote(entry.Origin)
 	canonical := SkillOriginalDir(scope, cwd, remote)
@@ -626,28 +621,93 @@ func resolveSkillConflict(scope Scope, cwd string, entry *SkillEntry, policy Con
 	if err := os.MkdirAll(filepath.Dir(canonSkill), 0o755); err != nil {
 		return log, err
 	}
-	winnerIsCanon := canonSame(winnerReal, canonSkill) || winnerReal == canonSkill
-	if !winnerIsCanon {
-		if err := replaceDirWithCopy(winnerReal, canonSkill); err != nil {
+	if !sameFile(winnerReal, canonSkill) {
+		if err := replaceDirWithCopy(winnerReal, canonSkill, true); err != nil {
 			return log, err
 		}
 		log = append(log, fmt.Sprintf("conflict skill %s: keep %s → canonical %s", entry.Key, winner.Agent, canonSkill))
 	} else {
 		log = append(log, fmt.Sprintf("conflict skill %s: keep %s (already canonical)", entry.Key, winner.Agent))
 	}
-	for _, r := range SkillRoots(scope, cwd) {
-		if pathsEqual(r.Path, canonical) || pathsEqual(r.Path, foreign) || rootAliasesCanonical(r.Path, canonical) || rootAliasesCanonical(r.Path, foreign) {
+	// Replace the copies of this skill, under whatever folder name, and add the
+	// link where an agent lacks it. A different skill that happens to sit at
+	// <root>/<key> is not part of this conflict.
+	targets := skillSyncTargets(scope, cwd, canonical, foreign, agents)
+	for _, r := range targets {
+		var links []string
+		for _, p := range entry.Presence {
+			if pathsEqual(filepath.Dir(p.Path), r.Path) {
+				links = append(links, p.Path)
+			}
+		}
+		if len(links) == 0 {
+			link := filepath.Join(r.Path, entry.Key)
+			if err := ForceSymlink(link, canonSkill, r.Agent.String(), &log); err != nil {
+				return log, err
+			}
 			continue
 		}
-		link := filepath.Join(r.Path, entry.Key)
-		if err := ForceSymlink(link, canonSkill, r.Agent.String(), &log); err != nil {
-			return log, err
+		for _, link := range links {
+			if err := replaceWithSymlink(link, canonSkill, r.Agent.String(), &log); err != nil {
+				return log, err
+			}
 		}
+	}
+	// Neither home may keep a different version under any folder name, or the
+	// conflict returns. A link is just removed; a folder is backed up first. An
+	// exact copy stays for the next sync to handle like any other.
+	// The owning home goes first: its links into the other home are what would
+	// keep an entry there.
+	var homes []SkillPresence
+	for _, home := range []string{canonical, foreign} {
+		for _, p := range entry.Presence {
+			if pathsEqual(filepath.Dir(p.Path), home) {
+				homes = append(homes, p)
+			}
+		}
+	}
+	// An entry reached through another one is kept while that one stays, so
+	// repeat until a pass removes nothing.
+	for {
+		var held []SkillPresence
+		var kept []string
+		removed := false
+		for _, p := range homes {
+			if pathsEqual(p.Path, canonSkill) ||
+				sameTree(p.Path, canonSkill) || dependsOn(canonSkill, p.Path) {
+				continue
+			}
+			if st, err := os.Lstat(p.Path); err != nil || (st.Mode()&os.ModeSymlink == 0 && sameFile(p.Path, canonSkill)) {
+				continue
+			}
+			if user := neededBy(scope, cwd, p.Path); user != "" {
+				held = append(held, p)
+				kept = append(kept, "kept "+p.Path+": "+user+" is reached through it")
+				continue
+			}
+			bak, err := backupTree(p.Path)
+			if err != nil {
+				return log, err
+			}
+			if err := RemovePath(p.Path); err != nil {
+				return log, err
+			}
+			removed = true
+			if bak != "" {
+				log = append(log, "backup "+bak)
+			}
+			log = append(log, "removed "+p.Path)
+		}
+		if !removed || len(held) == 0 {
+			log = append(log, kept...)
+			break
+		}
+		homes = held
 	}
 	return log, nil
 }
 
-func resolveMcpConflict(scope Scope, cwd string, entry *McpEntry, policy ConflictPolicy) ([]string, error) {
+func resolveMcpConflict(scope Scope, cwd string, entry *McpEntry, policy ConflictPolicy, agents []AgentKind) ([]string, error) {
 	var log []string
 	installed := mcpIsInstalled(entry.SourceType)
 	hub := McpOriginalPath(scope, cwd, installed)
@@ -656,15 +716,21 @@ func resolveMcpConflict(scope Scope, cwd string, entry *McpEntry, policy Conflic
 		return log, fmt.Errorf("no mcp hub")
 	}
 	winner := pickMcpWinner(entry, policy, hub)
-	if err := UpsertMcpJSONHub(hub, entry.Key, winner.Normalized); err != nil {
+	// The chosen definition replaces env and headers exactly. Merging the old
+	// ones back would keep the conflict, and could send one server's
+	// credentials to another. The previous files are backed up.
+	if err := putMcp(hub, AgentAgents, entry.Key, winner.Normalized, false); err != nil {
 		return log, err
 	}
 	log = append(log, fmt.Sprintf("conflict mcp %s: keep %s → hub %s", entry.Key, winner.Agent, hub))
-	for _, r := range McpConfigPaths(scope, cwd) {
-		if pathsEqual(r.Path, hub) || pathsEqual(r.Path, foreign) {
-			continue
+	if findMcpAtPath(entry.Presence, foreign) != nil {
+		if err := removeMcpFromJSONHub(foreign, entry.Key); err != nil {
+			return log, err
 		}
-		if err := WriteMcpToAgent(r.Path, r.Agent, entry.Key, winner.Normalized); err != nil {
+		log = append(log, fmt.Sprintf("hub remove %s from %s", entry.Key, foreign))
+	}
+	for _, r := range mcpSyncWriters(scope, cwd, hub, foreign, agents) {
+		if err := putMcp(r.Path, r.Agent, entry.Key, winner.Normalized, false); err != nil {
 			return log, err
 		}
 		log = append(log, fmt.Sprintf("conflict mcp %s: wrote %s (%s)", entry.Key, r.Path, r.Agent))
@@ -686,7 +752,19 @@ func RemovePath(path string) error {
 	return nil
 }
 
+// ForceSymlink links link to target. An entry already at link is replaced only
+// when nothing would be lost; otherwise it is kept and reported in log.
 func ForceSymlink(link, target, agent string, log *[]string) error {
+	return placeSkillLink(link, target, agent, log, false)
+}
+
+// replaceWithSymlink is ForceSymlink for a conflict the user resolved: what is
+// at link is backed up and replaced even though it differs.
+func replaceWithSymlink(link, target, agent string, log *[]string) error {
+	return placeSkillLink(link, target, agent, log, true)
+}
+
+func placeSkillLink(link, target, agent string, log *[]string, overwrite bool) error {
 	if parent := filepath.Dir(link); parent != "" {
 		if err := os.MkdirAll(parent, 0o755); err != nil {
 			return err
@@ -706,20 +784,39 @@ func ForceSymlink(link, target, agent string, log *[]string) error {
 	// The old entry is moved aside, not deleted, until the new link exists.
 	aside := ""
 	if fi, err := os.Lstat(link); err == nil {
+		if dependsOn(target, link) {
+			*log = append(*log, fmt.Sprintf("skip symlink for %s: %s is how %s is reached", agent, link, target))
+			return nil
+		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			if tgt, err := os.Readlink(link); err == nil {
-				resolved := tgt
-				if !filepath.IsAbs(resolved) {
-					resolved = filepath.Join(filepath.Dir(link), tgt)
-				}
-				if canonSame(resolved, target) || tgt == target {
-					*log = append(*log, fmt.Sprintf("skip symlink for %s: %s already linked", agent, link))
+			dest, _ := linkDestination(link)
+			if directLink(dest, target) {
+				*log = append(*log, fmt.Sprintf("skip symlink for %s: %s already linked", agent, link))
+				return nil
+			}
+			if !overwrite && !linkReplaceable(link, target, target) {
+				*log = append(*log, fmt.Sprintf("kept %s for %s: it links to something different (%s)", link, agent, dest))
+				return nil
+			}
+		} else {
+			// The target lives in this very entry: it is the only copy.
+			if sameFile(link, target) || within(target, link) {
+				*log = append(*log, fmt.Sprintf("skip symlink for %s: %s holds the content of %s", agent, link, target))
+				return nil
+			}
+			if !redundantDir(link, target) {
+				if !overwrite {
+					*log = append(*log, fmt.Sprintf("kept %s for %s: it differs from %s", link, agent, target))
 					return nil
 				}
+				bak, err := backupTree(link)
+				if err != nil {
+					return err
+				}
+				*log = append(*log, "backup "+bak)
 			}
 		}
-		aside = fmt.Sprintf("%s.synca-old-%d", link, os.Getpid())
-		_ = RemovePath(aside)
+		aside = fmt.Sprintf("%s.synca-old-%d-%d", link, os.Getpid(), time.Now().UnixNano())
 		if err := os.Rename(link, aside); err != nil {
 			return err
 		}
@@ -741,10 +838,9 @@ func ForceSymlink(link, target, agent string, log *[]string) error {
 
 func pathdiffRelative(link, target string) (string, bool) {
 	linkParent := filepath.Dir(link)
-	targetC, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		targetC = target
-	}
+	// Only the parent is resolved: a store entry that is itself a link stays
+	// the thing agents point at.
+	targetC := physicalPath(target)
 	linkC, err := filepath.EvalSymlinks(linkParent)
 	if err != nil {
 		linkC = linkParent
@@ -776,9 +872,18 @@ func splitComps(p string) []string {
 	return strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' })
 }
 
-// CopyDirRecursive copies regular files and directories. Any walk or IO error
-// is returned; a partial copy is never reported as success.
-func CopyDirRecursive(src, dst string) error {
+// CopyDirRecursive copies regular files, directories and the relative symlinks
+// that stay inside the tree; other links are left out. Any walk or IO error is returned; a partial copy
+// is never reported as success.
+func CopyDirRecursive(src, dst string) error { return copyTree(src, dst, false) }
+
+// copyTree copies src to dst. allLinks also keeps links that leave the tree,
+// which is right for a skill already on this machine and wrong for a
+// downloaded one.
+func copyTree(src, dst string, allLinks bool) error {
+	if r, err := filepath.EvalSymlinks(src); err == nil {
+		src = r
+	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
@@ -788,11 +893,25 @@ func CopyDirRecursive(src, dst string) error {
 		}
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
-			rel = p
+			return err
 		}
 		dest := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(dest, 0o755)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			if inTreeLink(src, p, target) {
+				return os.Symlink(target, dest)
+			}
+			// Written absolute, so it means the same from the new directory.
+			if allLinks {
+				return os.Symlink(linkTo(p, target), dest)
+			}
+			return nil
 		}
 		if info.Mode().IsRegular() {
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -810,9 +929,9 @@ func CopyDirRecursive(src, dst string) error {
 }
 
 // replaceDirWithCopy copies src into a staging directory beside dst, then swaps
-// it in. If the copy fails, dst is untouched. The old dst is removed only after
-// the swap.
-func replaceDirWithCopy(src, dst string) error {
+// it in. If the copy fails, dst is untouched. A dst whose content differs is
+// backed up before the swap.
+func replaceDirWithCopy(src, dst string, allLinks bool) error {
 	parent := filepath.Dir(dst)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
@@ -825,12 +944,21 @@ func replaceDirWithCopy(src, dst string) error {
 		_ = os.RemoveAll(stage)
 		return err
 	}
-	if err := CopyDirRecursive(src, stage); err != nil {
+	if err := copyTree(src, stage, allLinks); err != nil {
 		_ = os.RemoveAll(stage)
 		return err
 	}
 	aside := ""
-	if _, err := os.Lstat(dst); err == nil {
+	if st, err := os.Lstat(dst); err == nil {
+		if st.Mode()&os.ModeSymlink == 0 {
+			if st.IsDir() && sameTree(dst, stage) {
+				return os.RemoveAll(stage)
+			}
+			if _, err := backupTree(dst); err != nil {
+				_ = os.RemoveAll(stage)
+				return err
+			}
+		}
 		aside = stage + ".old"
 		if err := os.Rename(dst, aside); err != nil {
 			_ = os.RemoveAll(stage)
@@ -853,19 +981,83 @@ func replaceDirWithCopy(src, dst string) error {
 // ---------- MCP writers ----------
 
 func UpsertMcpJSONHub(hub, server string, norm *McpNormalized) error {
-	root, err := readJSONObject(hub)
+	return putMcp(hub, AgentAgents, server, norm, true)
+}
+
+// hubHas reports whether the hub already defines server the same way.
+func hubHas(hub, server string, norm *McpNormalized) bool {
+	servers, err := readMcpServersJSON(hub)
 	if err != nil {
+		return false
+	}
+	for name, cur := range servers {
+		if NormalizeKey(name) == NormalizeKey(server) && McpFingerprint(&cur) == McpFingerprint(norm) {
+			return true
+		}
+	}
+	return false
+}
+
+// entryName is the name the file already uses for this server, so a config that
+// says "My_Server" is updated instead of gaining a second "my-server".
+func entryName(servers map[string]any, server string) string {
+	if _, ok := servers[server]; ok {
+		return server
+	}
+	for _, name := range sortedKeys(servers) {
+		if NormalizeKey(name) == NormalizeKey(server) {
+			return name
+		}
+	}
+	return server
+}
+
+// mcpOwnedKeys are the settings synca translates between agents. Every other
+// key on an entry belongs to the user or the agent and is carried over.
+var mcpOwnedKeys = map[string]bool{
+	"type": true, "transport": true, "command": true, "args": true,
+	"url": true, "serverUrl": true, "httpUrl": true,
+	"enabled": true, "disabled": true,
+	"env": true, "environment": true, "headers": true,
+}
+
+// keepForeignKeys keeps foreign keys of the old entry, and its on/off setting when
+// the new definition does not say.
+func keepForeignKeys(obj map[string]any, old any, norm *McpNormalized) {
+	m, ok := old.(map[string]any)
+	if !ok {
+		return
+	}
+	for k, v := range m {
+		if !mcpOwnedKeys[k] || (norm.Enabled == nil && (k == "enabled" || k == "disabled")) {
+			obj[k] = v
+		}
+	}
+}
+
+// putMcp writes one server into one config. With merge, env and header keys
+// only the old entry has are kept.
+func putMcp(path string, agent AgentKind, server string, norm *McpNormalized, merge bool) error {
+	if parent := filepath.Dir(path); parent != "" {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	write := writeMcpServersJSON
+	switch agent {
+	case AgentGrok:
+		write = writeGrokToml
+	case AgentOpenCode:
+		write = writeOpencode
+	case AgentAgents: // a hub, not an agent's config
+		return write(path, server, norm, merge)
+	}
+	_, before := mcpEntryHashAt(path, agent, server)
+	if err := write(path, server, norm, merge); err != nil {
 		return err
 	}
-	servers, err := objectMember(root, "mcpServers", hub)
-	if err != nil {
-		return err
-	}
-	obj := NormalizedToJSON(norm)
-	mergeEnv(obj, servers[server])
-	mergeHeaders(obj, servers[server])
-	servers[server] = obj
-	return writeJSONPretty(hub, root)
+	noteMcpWrite(path, agent, server, before)
+	return nil
 }
 
 // mergeEnv preserves existing env secrets into obj when source lacks them.
@@ -934,19 +1126,7 @@ func mergeHeaders(obj map[string]any, existing any) {
 }
 
 func WriteMcpToAgent(path string, agent AgentKind, server string, norm *McpNormalized) error {
-	if parent := filepath.Dir(path); parent != "" {
-		if err := os.MkdirAll(parent, 0o755); err != nil {
-			return err
-		}
-	}
-	switch agent {
-	case AgentGrok:
-		return writeGrokToml(path, server, norm)
-	case AgentOpenCode:
-		return writeOpencode(path, server, norm)
-	default:
-		return writeMcpServersJSON(path, server, norm)
-	}
+	return putMcp(path, agent, server, norm, true)
 }
 
 func NormalizedToJSON(norm *McpNormalized) map[string]any {
@@ -993,9 +1173,15 @@ func readJSONObject(path string) (map[string]any, error) {
 	if strings.TrimSpace(string(text)) == "" {
 		return map[string]any{}, nil
 	}
+	// Numbers stay as written: float64 would round large integers on rewrite.
 	var root map[string]any
-	if err := json.Unmarshal(text, &root); err != nil {
+	dec := json.NewDecoder(strings.NewReader(string(text)))
+	dec.UseNumber()
+	if err := json.Unmarshal(text, new(any)); err != nil {
 		return nil, fmt.Errorf("%s is not valid JSON (comments are not supported); fix it or move it aside: %w", path, err)
+	}
+	if err := dec.Decode(&root); err != nil {
+		return nil, fmt.Errorf("%s is not a JSON object; fix it or move it aside: %w", path, err)
 	}
 	if root == nil {
 		root = map[string]any{}
@@ -1020,14 +1206,32 @@ func objectMember(root map[string]any, key, path string) (map[string]any, error)
 }
 
 func writeJSONPretty(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
 		return err
 	}
-	return atomicWriteFile(path, data, 0o644)
+	return writeConfigFile(path, []byte(strings.TrimSuffix(buf.String(), "\n")))
 }
 
-func writeMcpServersJSON(path, server string, norm *McpNormalized) error {
+// writeConfigFile replaces an agent or hub config: unchanged content is left
+// alone, the previous content is backed up, and a new file is private because
+// server definitions often carry credentials.
+func writeConfigFile(path string, data []byte) error {
+	if old, err := os.ReadFile(path); err == nil {
+		if string(old) == string(data) {
+			return nil
+		}
+		if _, err := backupHookFile(path); err != nil {
+			return fmt.Errorf("back up %s: %w", path, err)
+		}
+	}
+	return atomicWriteFile(path, data, 0o600)
+}
+
+func writeMcpServersJSON(path, server string, norm *McpNormalized, merge bool) error {
 	root, err := readJSONObject(path)
 	if err != nil {
 		return err
@@ -1036,10 +1240,14 @@ func writeMcpServersJSON(path, server string, norm *McpNormalized) error {
 	if err != nil {
 		return err
 	}
+	name := entryName(servers, server)
 	obj := NormalizedToJSON(norm)
-	mergeEnv(obj, servers[server])
-	mergeHeaders(obj, servers[server])
-	servers[server] = obj
+	keepForeignKeys(obj, servers[name], norm)
+	if merge {
+		mergeEnv(obj, servers[name])
+		mergeHeaders(obj, servers[name])
+	}
+	servers[name] = obj
 	return writeJSONPretty(path, root)
 }
 
@@ -1073,7 +1281,7 @@ func opencodeEntry(norm *McpNormalized) map[string]any {
 	return obj
 }
 
-func writeOpencode(path, server string, norm *McpNormalized) error {
+func writeOpencode(path, server string, norm *McpNormalized, merge bool) error {
 	root, err := readJSONObject(path)
 	if err != nil {
 		return err
@@ -1082,9 +1290,11 @@ func writeOpencode(path, server string, norm *McpNormalized) error {
 	if err != nil {
 		return err
 	}
+	name := entryName(mcp, server)
 	obj := opencodeEntry(norm)
+	keepForeignKeys(obj, mcp[name], norm)
 	// preserve env (either key spelling) and headers from the existing entry
-	if old, ok := mcp[server].(map[string]any); ok {
+	if old, ok := mcp[name].(map[string]any); ok && merge {
 		var oldEnv map[string]any
 		if e, ok := old["environment"].(map[string]any); ok {
 			oldEnv = e
@@ -1092,24 +1302,28 @@ func writeOpencode(path, server string, norm *McpNormalized) error {
 			oldEnv = e
 		}
 		if oldEnv != nil {
-			env, _ := obj["environment"].(map[string]any)
-			if env == nil {
-				env = map[string]any{}
-				obj["environment"] = env
+			env := map[string]any{}
+			if cur, ok := obj["environment"].(map[string]string); ok {
+				for k, v := range cur {
+					env[k] = v
+				}
 			}
 			for k, v := range oldEnv {
 				if _, present := env[k]; !present {
 					env[k] = v
 				}
 			}
+			if len(env) > 0 {
+				obj["environment"] = env
+			}
 		}
 		mergeHeaders(obj, old)
 	}
-	mcp[server] = obj
+	mcp[name] = obj
 	return writeJSONPretty(path, root)
 }
 
-func writeGrokToml(path, server string, norm *McpNormalized) error {
+func writeGrokToml(path, server string, norm *McpNormalized, merge bool) error {
 	root := map[string]any{}
 	if st, err := os.Stat(path); err == nil && !st.IsDir() {
 		text, err := os.ReadFile(path)
@@ -1127,27 +1341,9 @@ func writeGrokToml(path, server string, norm *McpNormalized) error {
 		return err
 	}
 
-	existingEnv := map[string]string{}
-	existingHeaders := map[string]string{}
-	if old, ok := servers[server].(map[string]any); ok {
-		if env, ok := old["env"].(map[string]any); ok {
-			for k, v := range env {
-				if s, ok := v.(string); ok {
-					existingEnv[k] = s
-				}
-			}
-		}
-		if headers, ok := old["headers"].(map[string]any); ok {
-			for k, v := range headers {
-				if s, ok := v.(string); ok {
-					existingHeaders[k] = s
-				}
-			}
-		}
-	}
-
+	name := entryName(servers, server)
 	tbl := map[string]any{"type": norm.Transport}
-	if norm.Command != nil && len(norm.Command) > 0 {
+	if len(norm.Command) > 0 {
 		tbl["command"] = norm.Command[0]
 		args := append([]string{}, norm.Command[1:]...)
 		if norm.Args != nil {
@@ -1165,37 +1361,30 @@ func writeGrokToml(path, server string, norm *McpNormalized) error {
 	if norm.Enabled != nil {
 		tbl["enabled"] = *norm.Enabled
 	}
-	envTbl := map[string]any{}
-	for k, v := range existingEnv {
-		envTbl[k] = v
-	}
-	for k, v := range norm.Env {
-		if _, present := envTbl[k]; !present {
-			envTbl[k] = v
+	keepForeignKeys(tbl, servers[name], norm)
+	old, _ := servers[name].(map[string]any)
+	// The new values win; merge only keeps keys the new definition lacks.
+	for key, values := range map[string]map[string]string{"env": norm.Env, "headers": norm.Headers} {
+		out := map[string]any{}
+		if prev, ok := old[key].(map[string]any); ok && merge {
+			for k, v := range prev {
+				out[k] = v
+			}
+		}
+		for k, v := range values {
+			out[k] = v
+		}
+		if len(out) > 0 {
+			tbl[key] = out
 		}
 	}
-	if len(envTbl) > 0 {
-		tbl["env"] = envTbl
-	}
-	headerTbl := map[string]any{}
-	for k, v := range existingHeaders {
-		headerTbl[k] = v
-	}
-	for k, v := range norm.Headers {
-		if _, present := headerTbl[k]; !present {
-			headerTbl[k] = v
-		}
-	}
-	if len(headerTbl) > 0 {
-		tbl["headers"] = headerTbl
-	}
-	servers[server] = tbl
+	servers[name] = tbl
 
 	var sb strings.Builder
 	if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 		return err
 	}
-	return atomicWriteFile(path, []byte(sb.String()), 0o644)
+	return writeConfigFile(path, []byte(sb.String()))
 }
 
 func MergePlans(a, b *SyncPlan) *SyncPlan {

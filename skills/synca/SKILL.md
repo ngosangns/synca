@@ -146,7 +146,7 @@ Trust and sync:
 - `hooks remove` deletes the hub entry and its approval. The next `hooks sync` removes synca's groups from the agents.
 - `sync hooks` and `sync all` write only approved hooks. Unapproved ones appear as `conflict_hook` with reason `untrusted`; exit stays 0, or 7 with `--strict`.
 - `sync all` includes hooks only when `~/.agents/hooks.json` exists and the scope is user; `--no-hooks` leaves them out. `sync hooks` rejects `--on-conflict keep-target`; `sync all` accepts it for skills/MCP but uses `skip` for the hooks phase.
-- Plan kinds: `write_hook`, `update_hook`, `remove_hook`, `adopt_hook`, `skip_hook_same`, `skip_hook_unsupported`, `conflict_hook`. Unsupported reasons include `agent_not_installed`, `event_unsupported`, `tool_unmapped`, `scope_unsupported`; conflict reasons include `untrusted`, `modified_externally`, `not_owned`, `parse_error: ...`.
+- Plan kinds: `write_hook`, `update_hook`, `remove_hook`, `adopt_hook`, `keep_hook` (an entry synca only adopted stays in the file; say so to the user), `skip_hook_same`, `skip_hook_unsupported`, `conflict_hook`. Unsupported reasons include `agent_not_installed`, `event_unsupported`, `tool_unmapped`, `scope_unsupported`; conflict reasons include `untrusted`, `modified_externally`, `not_owned`, `parse_error: ...`.
 - Claude and Devin settings files: only the top-level `hooks` member is rewritten, every other byte is kept, and an unparseable file is never touched. Grok's `synca.json` and OpenCode's `synca-hooks.js` are owned by synca. A file at the OpenCode path without the synca marker is `not_owned` and is never overwritten. Each write is atomic with a backup. OpenCode 1.x loads the plugin at startup.
 - `hooks list` states per agent: `synced`, `pending`, `pending_removal`, `disabled`, `excluded`, `not_synced`, `unsupported: <reason>`, `conflict: <reason>`.
 
@@ -162,10 +162,10 @@ Hook JSON shapes:
 
 ```bash
 synca skills list|install|remove
-synca mcp list|add|remove|search|browse|info|install
+synca mcp list|add|remove|update|search|browse|info|install
 synca hooks list|add|remove|trust|untrust|sync
 synca sync skills|mcp|hooks|all [--dry-run] [--on-conflict skip|keep-source|keep-target] [--key name] [--agents a,b] [--yes] [--strict] [--no-hooks] [--json]
-synca provider clear <name> [--yes] [--dry-run] [--json]
+synca provider clear <name> [--all-mcp] [--yes] [--dry-run] [--json]
 synca doctor [--scope --cwd --agents --json]
 synca skill install|check [--dest DIR] [--json]
 synca version [--json]
@@ -175,7 +175,10 @@ synca update [--check] [--force] [--json]
 
 - `--key` applies to `sync skills` and `sync mcp` only. `sync all` and `sync hooks` reject it.
 - `--strict` applies to `sync hooks` and `sync all`; `--no-hooks` applies only to `sync all`.
-- `--agents` restricts agents; for skills and MCP unknown names are ignored, and an empty result means all agents. `hooks add` validates agent names and rejects an unknown one. Hooks accept `--agents` on `list` and `sync`.
+- `--agents` restricts agents. An unknown or empty name is a usage error (exit 2) and nothing changes. `none` selects no agent, so only the hub changes (not for `hooks add`). Hooks accept `--agents` on `add`, `list` and `sync`.
+- `provider clear <name>` removes only what synca put in that agent: its skill links and copies, and the MCP servers synca added there and nobody changed since. Everything else is listed as `kept:` with the reason; tell the user. `--all-mcp` also removes the user's own MCP servers of that agent: use it only when they ask for that, and dry-run first. Servers written by synca before 0.8.0 have no record and are kept.
+- Flags are strict: an unknown or single-dash flag (`-agents`), a missing or empty value, a repeated flag (except `--env`, `--header`, `--arg`) or an extra argument exits 2 and writes nothing. Write `--flag=value` when the value starts with `-`.
+- `mcp update` exits 5 when any server fails to update; the others are still updated. Read the `failed:` and `missing:` notes.
 - `--json` prints one document on stdout; every command accepts it except `hooks trust`.
 
 `version --json` prints `name`, `version`, `schemaVersion`, `commit`, and `dirty`.
@@ -200,9 +203,9 @@ Installed at `~/.synca/local/skills/synca/scripts/` (or `<skill-dir>/scripts/` i
 
 | Exit | Name | When |
 | --- | --- | --- |
-| 2 | usage | Bad flags or arguments |
+| 2 | usage | Unknown or malformed flag, extra or missing argument |
 | 3 | unavailable | Missing path, source, project root, or hook |
-| 5 | failed | The operation failed |
+| 5 | failed | The operation failed, or `mcp update` could not update a server |
 | 6 | needs-confirm | Destructive command without `--yes` off a TTY, or `hooks trust` off a terminal or not answered `yes` |
 | 7 | unauthorized | `--strict`: a hook was skipped because no person approved it |
 | 8 | conflict | `doctor` or `skill check` found drift, or `hooks add` on an existing id |

@@ -105,7 +105,7 @@ func SkillDisplayName(dir string) string {
 	}
 	md := filepath.Join(dir, "SKILL.md")
 	if st, err := os.Stat(md); err == nil && !st.IsDir() {
-		if n, ok := skillFrontmatterName(md); ok {
+		if n, ok := skillFrontmatterName(md); ok && safeName(NormalizeKey(n)) {
 			return n
 		}
 	}

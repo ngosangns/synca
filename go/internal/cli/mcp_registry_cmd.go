@@ -266,7 +266,14 @@ func runMcpUpdate(f *flags, jsonOut bool) error {
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}
-	plan, err := core.PlanUpdateMcp(scope, cwdOf(f), f.pos, filter, version)
+	args, err := parseArgPairs(f.lists["arg"])
+	if err != nil {
+		return failUsage(jsonOut, err.Error(), "see: synca mcp --help")
+	}
+	if len(args) > 0 && len(f.pos) != 1 {
+		return failUsage(jsonOut, "--arg needs a single server name", "see: synca mcp --help")
+	}
+	plan, err := core.PlanUpdateMcp(scope, cwdOf(f), f.pos, filter, version, args)
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}
@@ -279,7 +286,15 @@ func runMcpUpdate(f *flags, jsonOut bool) error {
 			return applyFailed(jsonOut, log, err)
 		}
 	}
-	return finishManage(plan, log, dry, jsonOut)
+	if err := finishManage(plan, log, dry, jsonOut); err != nil {
+		return err
+	}
+	if len(plan.Failed) > 0 {
+		// The plan is already on stdout, so this goes to stderr only and
+		// --json stays one document.
+		return &ExitError{Code: ExitFailed, Msg: "mcp update failed for " + strings.Join(plan.Failed, ", ")}
+	}
+	return nil
 }
 
 func parseArgPairs(pairs []string) (map[string]string, error) {

@@ -1524,6 +1524,18 @@ pub fn parse_plan(output: &str) -> ParsedPlan {
     parse_text_plan(output)
 }
 
+/// Whether `output` holds a manage plan that would change something.
+pub fn has_actions(output: &str) -> bool {
+    json_document(output)
+        .and_then(|value| {
+            value
+                .get("actions")
+                .and_then(|item| item.as_array())
+                .map(|actions| !actions.is_empty())
+        })
+        .unwrap_or(false)
+}
+
 /// The toast for a finished command. A successful remove that changed nothing
 /// still says so. A contract error on stdout becomes its message and hint.
 pub fn outcome_message(ok: bool, text: &str) -> String {
@@ -1947,6 +1959,13 @@ fn delete_key(key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partly_failed_update_still_has_actions() {
+        let failed = "{\"actions\": [{\"kind\": \"upsert_mcp_hub\"}], \"notes\": []}\nsynca failed: mcp update failed for x\nexit 5";
+        assert!(has_actions(failed));
+        assert!(!has_actions("{\"actions\": [], \"notes\": []}\nexit 5"));
+    }
 
     #[test]
     fn a_stored_sidebar_width_is_clamped_and_junk_falls_back() {

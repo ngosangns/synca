@@ -34,7 +34,7 @@ Settings shows one Providers list: every agent the skills backend can install to
 
 ## Updates and restore
 
-Check updates (sidebar) runs `skills update --dry-run` and opens the plan with its notes (`update:`, `up to date:`, `skipped:`); Apply runs `skills update`. Check MCP updates (beside it) runs `mcp update --dry-run` the same way, covering every MCP server whose registry source is recorded. A remote skill's detail pane has Update for that skill alone, and a remote MCP server with a recorded source has one too. The row menu offers Update for the selection — single row or a bulk selection — and only the entries that qualify (remote skills; MCP servers with a recorded source) go into the plan. Restore from lock does the same with `skills restore`, reinstalling every remote skill the lock file records.
+The sidebar footer lists Install…, Reload and Sync all, then a Maintenance group. Check skill updates runs `skills update --dry-run` and opens the plan with its notes (`update:`, `up to date:`, `skipped:`); Apply runs `skills update`. Check MCP updates runs `mcp update --dry-run` the same way, covering every MCP server whose registry source is recorded. A remote skill's detail pane has Update for that skill alone, and a remote MCP server with a recorded source has one too. The row menu offers Update for the selection — single row or a bulk selection — and only the entries that qualify (remote skills; MCP servers with a recorded source) go into the plan. Restore from lock does the same with `skills restore`, reinstalling every remote skill the lock file records.
 
 ## Dev commands
 

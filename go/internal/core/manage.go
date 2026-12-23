@@ -84,6 +84,8 @@ type ManagePlan struct {
 	DryRun  bool           `json:"dry_run"`
 	Actions []ManageAction `json:"actions"`
 	Notes   []string       `json:"notes"`
+	// Failed names the servers mcp update could not update.
+	Failed []string `json:"-"`
 }
 
 func skillKeyFromDir(dir string) string {
@@ -110,6 +112,9 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 		return nil, fmt.Errorf("no project root for project scope")
 	}
 	key := skillKeyFromDir(sourceDir)
+	if !safeName(key) {
+		return nil, fmt.Errorf("invalid skill name %q in %s: it must be a single folder name", key, sourceDir)
+	}
 	canonSkill := filepath.Join(canonical, key)
 	foreign := SkillOriginalDir(scope, cwd, !remote)
 	plan := &ManagePlan{
@@ -129,6 +134,19 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 		}
 		if rootAliasesCanonical(r.Path, canonical) {
 			continue
+		}
+		link := filepath.Join(r.Path, key)
+		if st, err := os.Lstat(link); err == nil {
+			keep := false
+			if st.Mode()&os.ModeSymlink != 0 {
+				keep = !linkReplaceable(link, canonSkill, sourceDir)
+			} else if !sameFile(link, sourceDir) {
+				keep = !redundantDir(link, sourceDir)
+			}
+			if keep {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("kept: %s differs and is not overwritten (sync shows it as a conflict)", link))
+				continue
+			}
 		}
 		plan.Actions = append(plan.Actions, ManageAction{
 			Kind: "symlink_skill", Link: filepath.Join(r.Path, key), Target: canonSkill,
@@ -210,6 +228,13 @@ func PlanRemoveSkill(scope Scope, cwd, key string, agentsFilter []AgentKind, pur
 			// This agent reads the canonical dir through a symlinked root, so the path
 			// is the canonical copy itself; unlinking it would delete the skill.
 			if rootAliasesCanonical(filepath.Dir(p.Path), canonical) {
+				continue
+			}
+			// Without --purge only links and exact copies of a home go: a folder
+			// with its own content may be the only one there is.
+			if !purge && !p.IsSymlink &&
+				!redundantDir(p.Path, filepath.Join(localHome, key)) && !redundantDir(p.Path, filepath.Join(installedHome, key)) {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("kept: %s has content of its own (--purge deletes it)", p.Path))
 				continue
 			}
 			plan.Actions = append(plan.Actions, ManageAction{
@@ -346,6 +371,11 @@ func PlanRemoveMcp(scope Scope, cwd, name string, agentsFilter []AgentKind, keep
 // still run, except that a skill whose copy failed gets no link. All failures
 // are returned together with the log.
 func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, error) {
+	unlock, err := lockWrites()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var log []string
 	var failures []error
 	failedSkills := map[string]bool{}
@@ -377,7 +407,7 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 	var log []string
 	switch a.Kind {
 	case "copy_skill":
-		if err := replaceDirWithCopy(a.From, a.To); err != nil {
+		if err := replaceDirWithCopy(a.From, a.To, false); err != nil {
 			return log, err
 		}
 		log = append(log, fmt.Sprintf("copied skill %s: %s -> %s", a.SkillKey, a.From, a.To))
@@ -463,6 +493,7 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 		if err := removeMcpFromAgent(a.Path, a.Agent, a.Server); err != nil {
 			return log, err
 		}
+		forgetMcpWrite(a.Path, a.Server)
 		log = append(log, fmt.Sprintf("removed mcp %s from %s (%s)", a.Server, a.Path, a.Agent))
 	}
 	return log, nil
@@ -489,12 +520,8 @@ func removeMcpFromJSONHub(hub, server string) error {
 	if st, err := os.Stat(hub); err != nil || st.IsDir() {
 		return nil
 	}
-	text, err := os.ReadFile(hub)
+	root, err := readJSONObject(hub)
 	if err != nil {
-		return err
-	}
-	var root map[string]any
-	if err := json.Unmarshal(text, &root); err != nil {
 		return err
 	}
 	obj, ok := root["mcpServers"].(map[string]any)
@@ -554,7 +581,7 @@ func removeMcpFromGrokToml(path, server string) error {
 	if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 		return err
 	}
-	return atomicWriteFile(path, []byte(sb.String()), 0o644)
+	return writeConfigFile(path, []byte(sb.String()))
 }
 
 // ---------- convenience wrappers ----------
@@ -721,11 +748,13 @@ func lookupProvider(name string) (AgentKind, bool) {
 	return 0, false
 }
 
-// ClearProvider deletes one provider's skill copies and MCP entries for a scope.
-// The canonical hub is never touched. A skills root that is a symlink is removed
-// as a link only. MCP files keep every key that is not the server table, so a
-// Grok config or Claude settings file is not wiped.
-func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error) {
+// ClearProvider deletes what synca put in one provider for a scope: its skills,
+// and the MCP servers it added. allMcp removes every MCP server instead. The
+// canonical hub is never touched, and neither is a skill synca does not own. A
+// skills root that links to a synca home is removed as a link. MCP files keep
+// every key that is not a removed server, so a Grok config or Claude settings
+// file is not wiped.
+func ClearProvider(scope Scope, cwd, name string, dryRun, allMcp bool) ([]string, error) {
 	agent, ok := lookupProvider(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", name)
@@ -733,26 +762,43 @@ func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error)
 	if scope == ScopeProject && InstalledSkillsDir(scope, cwd) == "" {
 		return nil, fmt.Errorf("no project root for project scope")
 	}
+	if !dryRun {
+		unlock, err := lockWrites()
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	var log []string
 	for _, r := range SkillRoots(scope, cwd) {
 		if r.Agent != agent {
 			continue
 		}
-		line, err := clearSkillsRoot(r.Path, []string{LocalSkillsDir(scope, cwd), InstalledSkillsDir(scope, cwd)}, dryRun)
+		lines, err := clearSkillsRoot(scope, cwd, r.Path, dryRun)
+		log = append(log, lines...)
 		if err != nil {
 			return log, err
 		}
-		log = append(log, line)
 	}
+	keptMcp := false
 	for _, r := range McpConfigPaths(scope, cwd) {
 		if r.Agent != agent {
 			continue
 		}
-		line, err := clearAgentMcp(r.Path, agent, dryRun)
+		lines, kept, err := clearAgentMcp(r.Path, agent, dryRun, allMcp)
+		log = append(log, lines...)
 		if err != nil {
 			return log, err
 		}
-		log = append(log, line)
+		keptMcp = keptMcp || kept
+	}
+	if keptMcp {
+		// The hint names the scope: without it the command would act on user scope.
+		again := "synca provider clear " + agent.String()
+		if scope == ScopeProject {
+			again += fmt.Sprintf(" --scope project --cwd %q", ProjectRoot(cwd))
+		}
+		log = append(log, "to see what removing every MCP server would do, kept ones too: "+again+" --all-mcp --dry-run")
 	}
 	if len(log) == 0 {
 		log = append(log, "nothing to remove")
@@ -760,103 +806,183 @@ func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error)
 	return log, nil
 }
 
-func clearSkillsRoot(root string, homes []string, dryRun bool) (string, error) {
+// clearSkillsRoot removes from one agent's skill folder what synca put there:
+// links into a synca home and folders identical to a home's copy. Everything
+// else is a person's or another tool's and is kept, with a line that says so.
+func clearSkillsRoot(scope Scope, cwd, root string, dryRun bool) ([]string, error) {
 	info, err := os.Lstat(root)
 	if err != nil {
-		return "skills: nothing at " + root, nil
+		return []string{"skills: nothing at " + root}, nil
 	}
-	for _, canonical := range homes {
-		if pathsEqual(root, canonical) || (rootAliasesCanonical(root, canonical) && info.Mode()&os.ModeSymlink == 0) {
-			return "", fmt.Errorf("refusing to delete %s: it is the canonical skills directory", root)
+	homes := []string{LocalSkillsDir(scope, cwd), InstalledSkillsDir(scope, cwd)}
+	isLink := info.Mode()&os.ModeSymlink != 0
+	for _, home := range homes {
+		if pathsEqual(root, home) || (rootAliasesCanonical(root, home) && !isLink) {
+			return nil, fmt.Errorf("refusing to delete %s: it is the canonical skills directory", root)
 		}
 	}
 	verb := "removed"
 	if dryRun {
 		verb = "would remove"
 	}
-	kind := "skills root"
-	if info.Mode()&os.ModeSymlink != 0 {
-		kind = "skills symlink"
-	}
-	if !dryRun {
-		if err := RemovePath(root); err != nil {
-			return "", err
+	remove := func(path, kind string) (string, error) {
+		if !dryRun {
+			if err := RemovePath(path); err != nil {
+				return "", err
+			}
 		}
+		return fmt.Sprintf("%s %s %s", verb, kind, path), nil
 	}
-	return fmt.Sprintf("%s %s %s", verb, kind, root), nil
+	if isLink {
+		if !linksIntoHome(root, homes) {
+			return []string{fmt.Sprintf("kept: %s is a link synca did not make", root)}, nil
+		}
+		line, err := remove(root, "skills symlink")
+		if err != nil {
+			return nil, err
+		}
+		return []string{line}, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var log []string
+	for _, e := range entries {
+		if e.Name() == ".DS_Store" {
+			continue
+		}
+		path := filepath.Join(root, e.Name())
+		if !ownedSkill(path, e.Name(), homes) {
+			log = append(log, fmt.Sprintf("kept: %s is not a synca copy", path))
+			continue
+		}
+		if user := neededBy(scope, cwd, path); user != "" {
+			log = append(log, fmt.Sprintf("kept: %s is what %s links to", path, user))
+			continue
+		}
+		line, err := remove(path, "skill")
+		if err != nil {
+			return log, err
+		}
+		log = append(log, line)
+	}
+	if len(log) == 0 {
+		log = append(log, "skills: nothing in "+root)
+	}
+	return log, nil
 }
 
-func clearAgentMcp(path string, agent AgentKind, dryRun bool) (string, error) {
+// ownedSkill reports whether the entry in an agent's skill folder can go: a
+// link into a synca home, or a second copy of a skill a home holds. A home
+// entry that is itself reached through path is not a second copy.
+func ownedSkill(path, name string, homes []string) bool {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return linksIntoHome(path, homes)
+	}
+	// The home folder need not have the agent folder's name: the key comes
+	// from SKILL.md.
+	key := skillKeyFromDir(path)
+	for _, home := range homes {
+		for _, n := range []string{name, key} {
+			if !safeName(n) {
+				continue
+			}
+			copyAt := filepath.Join(home, n)
+			if !dependsOn(copyAt, path) && redundantDir(path, copyAt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// linksIntoHome reports whether the link at path points at a synca home or into
+// one, directly or through further links. A dead link into a home counts.
+func linksIntoHome(path string, homes []string) bool {
+	for i := 0; i < 40; i++ {
+		dest, ok := linkDestination(path)
+		if !ok {
+			return false
+		}
+		at := physicalPath(dest)
+		for _, home := range homes {
+			h := physicalPath(home)
+			if h != "" && (at == h || strings.HasPrefix(at, h+string(filepath.Separator))) {
+				return true
+			}
+		}
+		path = dest
+	}
+	return false
+}
+
+// clearAgentMcp removes from one agent config the servers synca added and has
+// not seen changed since, or every server with all. kept reports that a server
+// stayed.
+func clearAgentMcp(path string, agent AgentKind, dryRun, all bool) (log []string, kept bool, err error) {
 	if _, err := os.Lstat(path); err != nil {
-		return "mcp: nothing at " + path, nil
+		return []string{"mcp: nothing at " + path}, false, nil
 	}
-	switch agent {
-	case AgentGrok:
-		return clearGrokMcpTable(path, dryRun)
-	case AgentOpenCode:
-		return clearJSONKey(path, "mcp", dryRun)
-	default:
-		return clearJSONKey(path, "mcpServers", dryRun)
-	}
-}
-
-func clearJSONKey(path, key string, dryRun bool) (string, error) {
-	text, err := os.ReadFile(path)
+	root, servers, err := readMcpTable(path, agent)
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
-	root := map[string]any{}
-	if strings.TrimSpace(string(text)) != "" {
-		if err := json.Unmarshal(text, &root); err != nil {
-			return "", fmt.Errorf("%s: %w", path, err)
-		}
-	}
-	servers, _ := root[key].(map[string]any)
 	if len(servers) == 0 {
-		return "mcp: no servers in " + path, nil
+		return []string{"mcp: no servers in " + path}, false, nil
 	}
-	if !dryRun {
-		delete(root, key)
-		if err := writeJSONPretty(path, root); err != nil {
-			return "", err
-		}
-	}
+	record, recordErr := loadMcpWritten()
 	verb := "removed"
 	if dryRun {
 		verb = "would remove"
 	}
-	return fmt.Sprintf("%s %d mcp server(s) from %s", verb, len(servers), path), nil
-}
-
-func clearGrokMcpTable(path string, dryRun bool) (string, error) {
-	text, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
+	var removed []string
+	for _, name := range sortedKeys(servers) {
+		why := ""
+		switch {
+		case all:
+		case recordErr != nil:
+			why = "synca cannot read its record: " + recordErr.Error()
+		case record.hash(path, name) == "":
+			why = "synca has no record of adding it"
+		case record.hash(path, name) != mcpEntryHash(servers[name]):
+			why = "it changed after synca wrote it"
+		}
+		if why != "" {
+			log = append(log, fmt.Sprintf("kept: mcp server %q in %s: %s", name, path, why))
+			kept = true
+			continue
+		}
+		removed = append(removed, name)
+		log = append(log, fmt.Sprintf("%s mcp server %q from %s", verb, name, path))
 	}
-	if strings.TrimSpace(string(text)) == "" {
-		return "mcp: no servers in " + path, nil
+	if dryRun || len(removed) == 0 {
+		return log, kept, nil
 	}
-	var root map[string]any
-	if _, err := toml.Decode(string(text), &root); err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
+	for _, name := range removed {
+		delete(servers, name)
 	}
-	servers, _ := root["mcp_servers"].(map[string]any)
 	if len(servers) == 0 {
-		return "mcp: no servers in " + path, nil
+		delete(root, mcpTableKey(agent))
 	}
-	if !dryRun {
-		delete(root, "mcp_servers")
+	if agent == AgentGrok {
 		var sb strings.Builder
 		if err := toml.NewEncoder(&sb).Encode(root); err != nil {
-			return "", err
+			return nil, kept, err
 		}
-		if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
-			return "", err
-		}
+		err = writeConfigFile(path, []byte(sb.String()))
+	} else {
+		err = writeJSONPretty(path, root)
 	}
-	verb := "removed"
-	if dryRun {
-		verb = "would remove"
+	if err != nil {
+		return nil, kept, err
 	}
-	return fmt.Sprintf("%s %d mcp server(s) from %s", verb, len(servers), path), nil
+	for _, name := range removed {
+		forgetMcpWrite(path, name)
+	}
+	return log, kept, nil
 }

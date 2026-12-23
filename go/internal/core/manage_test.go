@@ -269,14 +269,14 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := ClearProvider(ScopeUser, home, "agents", false); err == nil {
+	if _, err := ClearProvider(ScopeUser, home, "agents", false, false); err == nil {
 		t.Fatal("canonical hub must be refused")
 	}
-	if _, err := ClearProvider(ScopeUser, home, "nope", false); err == nil {
+	if _, err := ClearProvider(ScopeUser, home, "nope", false, false); err == nil {
 		t.Fatal("unknown provider must be refused")
 	}
 
-	preview, err := ClearProvider(ScopeUser, home, "grok", true)
+	preview, err := ClearProvider(ScopeUser, home, "grok", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,15 +287,15 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 		t.Fatal("dry-run removed the skills root")
 	}
 
-	log, err := ClearProvider(ScopeUser, home, "grok", false)
+	log, err := ClearProvider(ScopeUser, home, "grok", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !logHas(log, "removed skills root") || !logHas(log, "mcp server") {
+	if !logHas(log, "removed skill ") || !logHas(log, "mcp server") {
 		t.Fatalf("log=%v", log)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".grok/skills")); err == nil {
-		t.Fatal("grok skills root should be gone")
+	if _, err := os.Lstat(filepath.Join(home, ".grok/skills/fresh-skill")); err == nil {
+		t.Fatal("grok skill should be gone")
 	}
 	canon := filepath.Join(home, ".synca/local/skills/fresh-skill/SKILL.md")
 	if _, err := os.Stat(canon); err != nil {
@@ -319,7 +319,7 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 	if _, ok := hubServers["demo-mcp"]; !ok {
 		t.Fatal("hub mcp entry must remain")
 	}
-	if _, err := ClearProvider(ScopeUser, home, "cursor", false); err != nil {
+	if _, err := ClearProvider(ScopeUser, home, "cursor", false, false); err != nil {
 		t.Fatal(err)
 	}
 	after := readJSON(t, cursorPath)

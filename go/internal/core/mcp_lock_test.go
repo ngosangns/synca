@@ -116,7 +116,7 @@ func TestPlanUpdateMcpRewritesChangedServers(t *testing.T) {
 	t.Setenv("MCP_REGISTRY_TOKEN", "")
 
 	// The registry requires a header the hub does not have yet: noted, no plan.
-	plan, err := PlanUpdateMcp(ScopeUser, home, nil, nil, "")
+	plan, err := PlanUpdateMcp(ScopeUser, home, nil, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestPlanUpdateMcpRewritesChangedServers(t *testing.T) {
 	 {"type":"streamable-http","url":"https://new.example/mcp",
 	  "headers":[{"name":"Authorization","isRequired":true,"value":"Bearer hidden"}]}]}}`
 	mustWrite(t, hub, `{"mcpServers":{"probe":{"type":"http","url":"https://old.example/mcp","env":{"API_KEY":"sk-existing"},"headers":{"Authorization":"Bearer keep"}}}}`)
-	plan, err = PlanUpdateMcp(ScopeUser, home, nil, nil, "")
+	plan, err = PlanUpdateMcp(ScopeUser, home, nil, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestPlanUpdateMcpRewritesChangedServers(t *testing.T) {
 	}
 
 	// Same version and content again: up to date.
-	plan, err = PlanUpdateMcp(ScopeUser, home, []string{"probe"}, nil, "")
+	plan, err = PlanUpdateMcp(ScopeUser, home, []string{"probe"}, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestPlanUpdateMcpRewritesChangedServers(t *testing.T) {
 	}
 
 	// A key without a recorded source is a hard error.
-	if _, err := PlanUpdateMcp(ScopeUser, home, []string{"nope"}, nil, ""); err == nil ||
+	if _, err := PlanUpdateMcp(ScopeUser, home, []string{"nope"}, nil, "", nil); err == nil ||
 		!strings.Contains(err.Error(), "no recorded registry source") {
 		t.Fatalf("err %v", err)
 	}

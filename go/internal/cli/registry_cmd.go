@@ -281,11 +281,7 @@ func runUse(f *flags, jsonOut bool) error {
 	if len(f.pos) != 1 {
 		return failUsage(jsonOut, "usage: synca skills use <source[@skill]> [--skill S]", "see: synca skills --help")
 	}
-	src := f.pos[0]
-	if want := f.str("skill", ""); want != "" {
-		src += "@" + want
-	}
-	res, err := core.ResolveSkillSource(src)
+	res, err := core.ResolveNamedSkill(f.pos[0], f.str("skill", ""))
 	if err != nil {
 		return asCommandErr(jsonOut, err)
 	}

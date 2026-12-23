@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Drive the synca-gpui window over its Dev socket and record every screen.
+
+    python3 uat/gui.py [--out DIR] [--app PATH] [--bin PATH]
+
+Needs macOS with a logged-in desktop. The window is built with
+`--features devtools`, starts without taking the foreground, and runs against a
+temporary HOME. Screenshots are drawn offscreen; no input reaches the desktop.
+Every dev command the window publishes must be used. Exit 0 pass, 1 fail.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+
+import harness  # noqa: E402
+
+APP = ROOT / "apps/synca-gpui"
+
+
+class Window:
+    def __init__(self, app, box, env, out):
+        self.out, self.used, self.shots, self.steps = out, set(), [], []
+        self.path = Path(env["TMPDIR"]) / ("ns-dev-%d" % os.getuid()) / "synca.sock"
+        self.log = open(out / "window.log", "w")
+        self.process = subprocess.Popen([str(app)], env=env, cwd=box.work, stdout=self.log, stderr=self.log)
+        deadline = time.time() + 40
+        while True:
+            try:
+                self.send("ping")
+                break
+            except OSError:
+                if time.time() > deadline or self.process.poll() is not None:
+                    raise harness.Failure("the window never opened its socket; see window.log")
+                time.sleep(0.2)
+
+    def send(self, command, /, **fields):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(30)
+            sock.connect(str(self.path))
+            sock.sendall((json.dumps({"cmd": command, **fields}) + "\n").encode())
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        self.used.add(command)
+        reply = json.loads(data)
+        self.steps.append({"cmd": command, **fields, "ok": reply.get("ok")})
+        return reply
+
+    def do(self, command, /, **fields):
+        reply = self.send(command, **fields)
+        if not reply.get("ok"):
+            raise harness.Failure("%s %s: %s" % (command, fields, reply.get("error")))
+        return reply.get("result")
+
+    def wait(self, what, ready, seconds=40):
+        deadline = time.time() + seconds
+        while True:
+            state = self.do("state")
+            if ready(state):
+                return state
+            if time.time() > deadline:
+                raise harness.Failure("timed out waiting for %s: %s" % (what, json.dumps(state)[:900]))
+            time.sleep(0.1)
+
+    def shot(self, name):
+        path = self.out / ("%02d-%s.png" % (len(self.shots) + 1, name))
+        result = self.do("screenshot", path=str(path), settle=True)
+        if not path.is_file() or path.stat().st_size < 5000:
+            raise harness.Failure("screenshot %s is empty" % name)
+        self.shots.append({"file": path.name, "width": result["width"], "height": result["height"]})
+        return path
+
+    def close(self):
+        self.process.terminate()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.log.close()
+
+
+def settled(state):
+    return not state["busy"]
+
+
+def seed(box):
+    source = box.skill("src", "demo", "# Demo\n\nSelect this **markdown** text.")
+    box.write("src/demo/notes.md", "# Notes\n")
+    box.run("skills", "install", str(source))
+    box.skill(".synca/local/skills", "drifted", "store version")
+    box.skill(".claude/skills", "drifted", "claude version")
+    box.run("skills", "install", "uat/skills@pdf")
+    box.run("mcp", "add", "files", "--command", "/bin/echo", "--env", "TOKEN=" + harness.CANARY)
+    box.run("mcp", "install", "io.uat/web", "--header", "Authorization=Bearer " + harness.CANARY)
+
+
+def every_width(window):
+    """List, detail, dialog and settings from the smallest window to a wide one."""
+    for width in (384, 480, 719, 720, 800, 900, 1100, 1600):
+        window.do("resize", width=width, height=640)
+        time.sleep(0.2)
+        window.shot("detail-%d" % width)
+    for sidebar in (240, 290, 320):
+        window.do("sidebar", width=sidebar)
+        window.shot("list-%d" % sidebar)
+    # The shortest window: the pinned footer commands must leave the list usable.
+    for width in (384, 1100):
+        window.do("resize", width=width, height=480)
+        time.sleep(0.2)
+        window.shot("short-%d" % width)
+    for width in (384, 900):
+        window.do("resize", width=width, height=640)
+        window.do("install", source="local")
+        window.shot("install-dialog-%d" % width)
+        window.do("close")
+        window.do("panel", name="settings")
+        window.wait("providers", lambda s: s["providers"]["status"] == "ready")
+        window.shot("settings-%d" % width)
+        window.do("panel", name="closed")
+
+
+def flows(window, box, fake):
+    check = box.check
+    listed = len(box.run("skills", "list", "--json").json()) + len(box.run("mcp", "list", "--json").json())
+    state = window.wait("the list", lambda s: s["entries"] == listed and settled(s))
+    check(state["scope"] == "user", "starts in user scope")
+    check("install" in window.do("help")["commands"].__repr__(), "help lists commands")
+    window.shot("list")
+
+    for index in range(listed):
+        window.do("select", index=index)
+        state = window.wait("selection", lambda s: s["selected"] == index and settled(s))
+        window.shot("entry-%s" % state["selection"]["key"])
+    window.do("select", index=0)
+    window.do("select", index=1, mode="add")
+    check(len(window.do("state")["selection_rows"]) == 2, "add selects two")
+    window.do("select", index=3, mode="range")
+    check(len(window.do("state")["selection_rows"]) >= 3, "range selects a run")
+    window.shot("bulk-selection")
+    window.do("select", index=0)
+    every_width(window)
+    window.do("sidebar", width=300)
+    window.do("resize", width=1280, height=820)
+    window.do("select", index=0, back=True)
+    window.do("menu", row=0)
+    window.shot("row-menu")
+    window.do("key", key="escape")
+    check(not window.send("select", index=999)["ok"], "an out of range row is refused")
+    window.do("select", index=0)
+    window.do("drag", x=520, y=300, to_x=720, to_y=330)
+    window.do("scroll", to="end")
+    window.do("scroll", to="top")
+
+    window.do("sidebar", width=480)
+    check(window.do("state")["sidebarWidth"] == 480, "sidebar width")
+    window.do("sidebar", width=4000)
+    check(window.do("state")["sidebarWidth"] == 560, "sidebar width is clamped")
+    window.do("sidebar", width=300)
+    window.do("resize", width=1280, height=820)
+
+    for source in ("local", "remote", "skills-sh"):
+        window.do("install", source=source)
+        window.shot("install-%s" % source)
+    for name in ("mcp", "skill"):
+        window.do("tab", name=name)
+    window.do("close")
+    check(not window.send("tab", name="mcp")["ok"], "tab needs an open dialog")
+    for transport in ("stdio", "http", "sse", "json"):
+        window.do("mcp", transport=transport, name="new", command="npx server", url="https://e.test/mcp",
+                  env="A=1;B=2", headers="X-Key=v")
+        window.shot("mcp-%s" % transport)
+    window.do("close")
+
+    for view in ("search", "trending", "hot", "all-time", "official"):
+        window.do("registry", view=view, **({"query": "pdf"} if view == "search" else {}))
+        state = window.wait("registry " + view, lambda s: s["registry"]["status"] in ("ready", "error"))
+        if view == "official":
+            check(state["registry"]["status"] == "error", "official without a token shows the error")
+        else:
+            check(state["registry"]["count"] >= 1, view + " lists a skill")
+        window.shot("registry-%s" % view)
+    window.do("registry", view="search", query="boom")
+    window.wait("registry failure", lambda s: s["registry"]["status"] == "error")
+    window.shot("registry-server-error")
+    window.do("registry", view="search", query="pdf")
+    window.wait("search", lambda s: s["registry"]["status"] == "ready")
+    window.do("registry", select=0)
+    window.wait("detail", lambda s: s["registry"]["selected"] and settled(s))
+    time.sleep(0.5)
+    window.shot("registry-detail")
+    window.do("registry", repo="uat/skills")
+    window.wait("repo", lambda s: s["registry"]["status"] in ("ready", "error"))
+    window.shot("registry-repo")
+    check(not window.send("registry", view="nope")["ok"], "unknown view is refused")
+
+    for view in ("search", "browse"):
+        window.do("mcpreg", view=view, **({"query": "files"} if view == "search" else {}))
+        state = window.wait("mcp registry " + view, lambda s: s["mcpRegistry"]["status"] in ("ready", "error"))
+        check(state["mcpRegistry"]["count"] >= 1, view + " lists a server")
+        window.shot("mcp-registry-%s" % view)
+    window.do("mcpreg", select=0)
+    window.wait("server detail", lambda s: s["mcpRegistry"]["selected"])
+    time.sleep(0.5)
+    window.shot("mcp-registry-detail")
+    window.do("close")
+
+    before = box.snapshot()
+    fake.rev, fake.mcp_version = 2, "2.0.0"
+    for name, command, fields in (("updates", "updates", {"name": "check"}),
+                                  ("restore", "updates", {"name": "restore"}),
+                                  ("mcp-updates", "mcp-update", {"name": "all"})):
+        window.do(command, **fields)
+        state = window.wait(name + " plan", lambda s: s.get("plan") and settled(s))
+        window.shot("plan-%s" % name)
+        window.do("key", key="escape")
+    after = box.snapshot()
+    changed = [k for k in set(before) | set(after)
+               if before.get(k) != after.get(k) and "/Library/" not in k and "/.local/state/" not in k]
+    check(not changed, "a dry-run plan in the window changed files: %s" % changed)
+
+    window.do("panel", name="settings")
+    state = window.wait("providers", lambda s: s["providers"]["status"] == "ready")
+    check(state["providers"]["managed"] == 6, "six managed providers")
+    window.shot("settings-providers")
+    window.do("providers", query="claude")
+    state = window.wait("filter", lambda s: s["providers"]["query"] == "claude")
+    check(0 < state["providers"]["shown"] < state["providers"]["count"], "the filter narrows the list")
+    window.do("providers", query="", sort="skills-desc")
+    window.do("providers", reload=True)
+    window.wait("reload", lambda s: s["providers"]["status"] == "ready")
+    window.shot("settings-sorted")
+    window.do("panel", name="activity")
+    window.shot("activity")
+    window.do("panel", name="closed")
+
+    window.do("scope", name="workspace")
+    window.wait("workspace", lambda s: s["scope"] == "workspace" and settled(s))
+    window.shot("workspace-without-project")
+    window.do("scope", name="user")
+    window.wait("user", lambda s: s["scope"] == "user" and s["entries"] == listed and settled(s))
+    window.do("fail")
+    window.shot("cli-failure-toast")
+    window.do("perf", label="uat", frames=30)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out")
+    parser.add_argument("--app")
+    parser.add_argument("--bin")
+    args = parser.parse_args()
+    out = Path(args.out or tempfile.mkdtemp(prefix="synca-gui-results-")).resolve()
+    if out == ROOT or ROOT in out.parents:
+        parser.error("results must stay outside the repository")
+    out.mkdir(parents=True, exist_ok=True)
+
+    app = Path(args.app) if args.app else APP / "target/release/synca-gpui"
+    if not args.app:
+        subprocess.run(["cargo", "build", "--release", "--locked", "--features", "devtools"], cwd=APP, check=True)
+    work = Path(tempfile.mkdtemp(prefix="synca-gui-build-"))
+    binary = Path(args.bin).resolve() if args.bin else work / "synca"
+    if not args.bin:
+        subprocess.run(["go", "build", "-o", str(binary), "./cmd/synca"], cwd=ROOT / "go", check=True)
+
+    fake = harness.Fake()
+    box = harness.Sandbox("gui-cli", binary, fake, out, [])
+    # A unix socket path is limited to about 100 bytes, so TMPDIR must be short.
+    short = Path(tempfile.mkdtemp(prefix="sg-", dir="/tmp"))
+    installed = box.path(".local/bin/synca")
+    installed.parent.mkdir(parents=True)
+    shutil.copy2(binary, installed)
+    env = {**box.env, "TMPDIR": str(short), "NS_DEVTOOLS": "1", "NS_DEV_QUIET": "1"}
+
+    window, errors, published = None, [], set()
+    try:
+        seed(box)
+        window = Window(app, box, env, out)
+        published = {c["name"] if isinstance(c, dict) else c for c in window.do("help")["commands"]}
+        flows(window, box, fake)
+        check_secrets = json.dumps(window.do("state"))
+        box.check(harness.CANARY not in check_secrets, "state holds a secret")
+    except Exception as failure:
+        errors.append("%s: %s" % (type(failure).__name__, failure))
+        if window:
+            try:
+                window.shot("failure")
+            except Exception:
+                pass
+    finally:
+        if window:
+            window.close()
+
+    # A second launch with no CLI installed: the window must say so, not die.
+    if not errors:
+        installed.unlink()
+        window2 = None
+        try:
+            window2 = Window(app, box, env, out)
+            window2.shots = list(window.shots)
+            time.sleep(2)
+            state = window2.wait("a settled window", settled)
+            box.check(state["entries"] == 0, "no entries without the CLI")
+            window2.shot("cli-missing")
+            window.shots, window.used = window2.shots, window.used | window2.used
+        except harness.Failure as failure:
+            errors.append(str(failure))
+        finally:
+            if window2:
+                window2.close()
+
+    used = window.used if window else set()
+    unused = sorted(published - used - {"help"})
+    if not errors and unused:
+        errors.append("dev commands never used: %s" % unused)
+    summary = {"ok": not errors, "errors": errors, "checks": box.checks,
+               "commands": len(published), "commandsRun": len(published & used),
+               "screens": window.shots if window else [], "steps": window.steps if window else []}
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    frames = "".join('<figure><img src="%s" width="900"><figcaption>%s</figcaption></figure>\n' % (s["file"], s["file"])
+                     for s in summary["screens"])
+    (out / "index.html").write_text("<!doctype html><title>synca window UAT</title>\n" + frames)
+    box.save()
+    box.cleanup()
+    shutil.rmtree(short, ignore_errors=True)
+    fake.close()
+    print("window: %s, screens %d, checks %d, dev commands %d/%d" % (
+        "PASS" if summary["ok"] else "FAIL", len(summary["screens"]), box.checks,
+        summary["commandsRun"], summary["commands"]))
+    for error in errors:
+        print("    " + error[:1500])
+    print("RESULT_DIR=%s" % out)
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

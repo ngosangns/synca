@@ -22,7 +22,7 @@ use ely_gpui_component::feedback::{EmptyState, InlineMessage, ToastViewport, Toa
 use ely_gpui_component::forms::{Input, InputEvent, TextInput};
 use ely_gpui_component::lists::{Tree, TreeNode};
 use ely_gpui_component::menus::{ContextMenu, Menu as ElyMenu, MenuItem as ElyMenuItem};
-use ely_gpui_component::overlays::{Dialog, Popover};
+use ely_gpui_component::overlays::Popover;
 use ely_gpui_component::primitives::{IconName, Severity, Tooltip};
 use ely_gpui_component::theme::{ActiveTheme, ControlSize};
 use ely_gpui_component::typography::SelectableText;
@@ -34,9 +34,9 @@ use gpui::{
 use ns_ui::{
     Ask, IconTone, SIDEBAR_INSET, SIDEBAR_ROW_H, SIDEBAR_SECTION_H, SidebarKey, SidebarResize,
     Tone, button, chip, chrome_busy_resizable, field, icon, icon_button, icon_tinted, loading_pane,
-    quiet_button, quiet_button_md, section_label, segmented, sidebar_empty,
-    sidebar_keys, sidebar_reveal, sidebar_row, sidebar_scroll_tracked, sidebar_step, skeleton_list,
-    tab_strip, tab_strip_equal, text_field, theme, working_row,
+    quiet_button, quiet_button_md, section_label, segmented, sidebar_empty, sidebar_keys,
+    sidebar_reveal, sidebar_row, sidebar_scroll_tracked, sidebar_step, skeleton_list, tab_strip,
+    tab_strip_equal, text_field, theme, working_row,
 };
 use serde::Deserialize;
 
@@ -296,6 +296,24 @@ const COL_ORIGIN_W: f32 = 40.;
 const COL_DOT_W: f32 = 8.;
 const COL_SYNC_W: f32 = 36.;
 const COL_TOKEN_W: f32 = 52.;
+/// The least room a name keeps before a column gives way.
+const NAME_MIN_W: f32 = 90.;
+
+/// The optional columns a list of one width has room for. The detail pane shows
+/// the origin and the tokens too, so they go before the name does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListColumns {
+    origin: bool,
+    tokens: bool,
+}
+
+fn list_columns(width: f32) -> ListColumns {
+    let row = 2. * SIDEBAR_INSET + 2. * 8. + 16. + 2. * 8.;
+    let name = width - row - (COL_DOT_W + COL_SYNC_W + 8.);
+    let tokens = name - (COL_TOKEN_W + 8.) >= NAME_MIN_W;
+    let origin = tokens && name - (COL_TOKEN_W + 8.) - (COL_ORIGIN_W + 8.) >= NAME_MIN_W;
+    ListColumns { origin, tokens }
+}
 
 /// Which column the sidebar table is ordered by. `None` keeps load order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1471,10 +1489,20 @@ impl SyncaWindow {
                         this.reload(cx);
                     }
                     After::Plan(title, apply) => {
+                        // `mcp update` exits non-zero when one server fails
+                        // and still plans the rest; that plan is shown.
+                        let partial = !ok
+                            && matches!(apply, Apply::UpdateMcp(_))
+                            && engine::has_actions(&text);
                         if !ok {
-                            let message = engine::failure_message(&text);
+                            let message = if partial {
+                                "Some MCP servers could not be updated — see the plan notes".into()
+                            } else {
+                                engine::failure_message(&text)
+                            };
                             ns_ui::notify(&this.toaster, Severity::Warning, &message, cx);
-                        } else {
+                        }
+                        if ok || partial {
                             let (chips, conflicts) = engine::parse_plan(&text);
                             this.plan = Some(PlanView {
                                 title,
@@ -2002,6 +2030,17 @@ impl SyncaWindow {
 
     /// Escape, the scrim, and Cancel land here. Confirm takes `pending` first,
     /// so a close that follows it finds nothing left to drop.
+    /// The width the list is drawn at: the whole window but the rail when it
+    /// shows one pane, else the dragged width with room left for the detail.
+    fn list_width(&self) -> f32 {
+        let room = ns_ui::viewport_width() - 40.;
+        if ns_ui::is_compact() {
+            room
+        } else {
+            self.sidebar_width.min(room - ns_ui::MIN_PANE)
+        }
+    }
+
     fn cancel_ask(&mut self, cx: &mut Context<Self>) {
         if self.ask.is_none() && self.pending.is_none() {
             return;
@@ -2017,10 +2056,15 @@ impl SyncaWindow {
         let ask = self.ask.clone()?;
         let entity = cx.entity();
         let dismiss = entity.clone();
-        let mut dialog = Dialog::new("synca-ask", ask.title.clone(), move |_, app| {
-            dismiss.update(app, |this, cx| this.cancel_ask(cx));
-        })
-        .detail(ask.message.clone());
+        let mut dialog = ns_ui::dialog(
+            "synca-ask",
+            ask.title.clone(),
+            Some(ask.message.clone()),
+            0.,
+            move |_, app| {
+                dismiss.update(app, |this, cx| this.cancel_ask(cx));
+            },
+        );
         dialog = dialog.action(|close| {
             div()
                 .id("ask-cancel-tip")
@@ -2062,7 +2106,7 @@ impl SyncaWindow {
         }
         let entity = cx.entity();
         let content = plan_body(self, div().flex().flex_col().gap_2(), cx);
-        let dialog = Dialog::new("synca-plan", "Plan", move |_, app| {
+        let dialog = ns_ui::dialog("synca-plan", "Plan", None, 0., move |_, app| {
             entity.update(app, |this, cx| {
                 this.route = Route::List;
                 cx.notify();
@@ -2539,6 +2583,7 @@ impl Render for SyncaWindow {
                 .map(|menu| (menu.row, menu.number, menu.at));
             let skills_top = rows_origin(&[], inventory.skills.len());
             let mcps_top = rows_origin(&[inventory.skills.len()], inventory.mcps.len());
+            let columns = list_columns(self.list_width());
             list = inventory_group(
                 list,
                 Kind::Skill,
@@ -2548,6 +2593,7 @@ impl Render for SyncaWindow {
                 &inventory.skills,
                 &inventory.skills_note,
                 entries,
+                columns,
                 inventory,
                 rows_in_view(inventory.skills.len(), skills_top, view, seen),
                 selected,
@@ -2567,6 +2613,7 @@ impl Render for SyncaWindow {
                 &inventory.mcps,
                 &inventory.mcps_note,
                 entries,
+                columns,
                 inventory,
                 rows_in_view(inventory.mcps.len(), mcps_top, view, seen),
                 selected,
@@ -2697,12 +2744,16 @@ impl Render for SyncaWindow {
                 InstallTab::Registry => registry::body(self, start, cx),
                 InstallTab::McpRegistry => mcp_registry::body(self, start, cx),
             };
-            let mut dialog = Dialog::new("synca-onboarding", "Install", close).detail(tab.detail());
-            // Ely's card is a fixed 440px; a narrow window gets the full-width form.
-            if ns_ui::is_compact() {
-                dialog = dialog.fullscreen();
-            }
-            dialog.child(body).into_any_element()
+            // The forms use more than the card's 440 when the window shows one pane.
+            ns_ui::dialog(
+                "synca-onboarding",
+                "Install",
+                Some(tab.detail().into()),
+                ns_ui::COMPACT_BELOW,
+                close,
+            )
+            .child(body)
+            .into_any_element()
         });
         let ask = self.ask_layer(cx);
         let plan_dialog = self.plan_layer(cx);
@@ -2762,13 +2813,11 @@ fn synca_wait(window: &SyncaWindow) -> &'static str {
     }
 }
 
-/// Pinned commands under the list. A three-column button grid clips long
-/// names once the sidebar is near its minimum ("Check u…", "Restore f…").
-/// These are list rows instead: each label stays whole, everyday commands
-/// lead, and the rare ones sit under their own heading.
+/// Pinned commands under the list, one list row each: a button grid clips the
+/// long names once the sidebar is narrow. Everyday commands lead and the rare
+/// ones sit under their own heading.
 fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
     let theme = theme();
-    let entity = cx.entity();
     div()
         .flex_shrink_0()
         .w_full()
@@ -2779,65 +2828,59 @@ fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
         .border_t_1()
         .border_color(theme.border)
         .child(command_row(
-            &entity,
             "install",
             "download",
             "Install…",
             "Install a skill, add an MCP server, or search skills.sh",
             Some("⌘1 Skill · ⌘2 MCP · ⌘3 Registry"),
             true,
-            |this, cx| this.open_install(InstallTab::Skill, cx),
+            cx.listener(|this, _, _, cx| this.open_install(InstallTab::Skill, cx)),
         ))
         .child(command_row(
-            &entity,
             "reload",
             "refresh",
             "Reload",
             "Reload the inventory",
             None,
             false,
-            |this, cx| this.reload(cx),
+            cx.listener(|this, _, _, cx| this.reload(cx)),
         ))
         .child(command_row(
-            &entity,
             "sync-all",
             "sync",
             "Sync all",
             "Confirm, then sync every skill and MCP server to the enabled agents",
             None,
             false,
-            |this, cx| this.ask_sync_all(cx),
+            cx.listener(|this, _, _, cx| this.ask_sync_all(cx)),
         ))
         .child(command_caption("Maintenance"))
         .child(command_row(
-            &entity,
             "check-updates",
             "search",
             "Check skill updates",
             "Check skills installed from skills.sh for newer versions (preview first)",
             None,
             false,
-            |this, cx| this.plan_updates(Vec::new(), cx),
+            cx.listener(|this, _, _, cx| this.plan_updates(Vec::new(), cx)),
         ))
         .child(command_row(
-            &entity,
             "check-mcp-updates",
             "search",
             "Check MCP updates",
             "Check MCP servers installed from the registry for newer versions (preview first)",
             None,
             false,
-            |this, cx| this.plan_mcp_updates(Vec::new(), cx),
+            cx.listener(|this, _, _, cx| this.plan_mcp_updates(Vec::new(), cx)),
         ))
         .child(command_row(
-            &entity,
             "restore-lock",
             "restart",
             "Restore from lock",
             "Reinstall the skills the lock file records (preview first)",
             None,
             false,
-            |this, cx| this.plan_restore(cx),
+            cx.listener(|this, _, _, cx| this.plan_restore(cx)),
         ))
 }
 
@@ -2858,31 +2901,25 @@ fn command_caption(text: &'static str) -> impl IntoElement {
 }
 
 /// One footer command. A list row, not a button: the label is left-aligned
-/// and keeps its full text in a narrow sidebar. Enter and Space run it.
+/// and keeps its full text in a narrow sidebar. GPUI runs `on_click` for Enter
+/// and Space too once the row has focus.
 fn command_row(
-    entity: &Entity<SyncaWindow>,
     id: &'static str,
     glyph: &'static str,
     label: &'static str,
     tip: &'static str,
     shortcut: Option<&'static str>,
     emphasize: bool,
-    run: impl Fn(&mut SyncaWindow, &mut Context<SyncaWindow>) + 'static,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let theme = theme();
-    let run = Rc::new(run);
-    let click_entity = entity.clone();
-    let click_run = run.clone();
-    let key_entity = entity.clone();
-    let key_run = run;
     div()
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label)
         .mx(px(SIDEBAR_INSET))
         .h(px(30.))
-        .pl(px(8.))
-        .pr(px(8.))
+        .px(px(8.))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -2893,32 +2930,14 @@ fn command_row(
         .text_color(theme.text)
         .when(emphasize, |row| row.font_weight(FontWeight::SEMIBOLD))
         .hover(|style| style.bg(theme.hover))
+        .focus_visible(|style| style.bg(theme.hover))
         .tooltip(command_tip(tip, shortcut))
-        .on_click(move |_, _, cx| {
-            click_entity.update(cx, |this, cx| click_run(this, cx));
-        })
-        .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
-            let key = event.keystroke.key.as_str();
-            if event.keystroke.modifiers.modified() || !matches!(key, "enter" | "space") {
-                return;
-            }
-            cx.stop_propagation();
-            key_entity.update(cx, |this, cx| key_run(this, cx));
-        })
-        .child(
-            div().flex_none().child(icon_tinted(
-                glyph,
-                if emphasize { theme.accent } else { theme.muted },
-            )),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .whitespace_nowrap()
-                .child(label),
-        )
+        .on_click(on_click)
+        .child(div().flex_none().child(icon_tinted(
+            glyph,
+            if emphasize { theme.accent } else { theme.muted },
+        )))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
 }
 
 /// Title, and a quiet shortcut when the command has one.
@@ -5845,7 +5864,12 @@ fn inventory_heading(
         .child(div().flex_none().text_size(px(11.)).child(total))
 }
 
-fn table_head(kind: Kind, sort: ListSort, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+fn table_head(
+    kind: Kind,
+    sort: ListSort,
+    columns: ListColumns,
+    cx: &mut Context<SyncaWindow>,
+) -> gpui::Div {
     let prefix = if kind == Kind::Skill { "skills" } else { "mcp" };
     div().flex_shrink_0().w_full().h(px(TABLE_HEAD_H)).child(
         div()
@@ -5866,15 +5890,17 @@ fn table_head(kind: Kind, sort: ListSort, cx: &mut Context<SyncaWindow>) -> gpui
                 None,
                 cx,
             ))
-            .child(sort_head(
-                format!("sort-{prefix}-origin"),
-                kind,
-                SortColumn::Origin,
-                sort,
-                HeadAlign::Center,
-                Some(COL_ORIGIN_W),
-                cx,
-            ))
+            .children(columns.origin.then(|| {
+                sort_head(
+                    format!("sort-{prefix}-origin"),
+                    kind,
+                    SortColumn::Origin,
+                    sort,
+                    HeadAlign::Center,
+                    Some(COL_ORIGIN_W),
+                    cx,
+                )
+            }))
             .child(
                 div()
                     .flex_none()
@@ -5891,15 +5917,17 @@ fn table_head(kind: Kind, sort: ListSort, cx: &mut Context<SyncaWindow>) -> gpui
                         Some(COL_SYNC_W),
                         cx,
                     ))
-                    .child(sort_head(
-                        format!("sort-{prefix}-tokens"),
-                        kind,
-                        SortColumn::Tokens,
-                        sort,
-                        HeadAlign::End,
-                        Some(COL_TOKEN_W),
-                        cx,
-                    )),
+                    .children(columns.tokens.then(|| {
+                        sort_head(
+                            format!("sort-{prefix}-tokens"),
+                            kind,
+                            SortColumn::Tokens,
+                            sort,
+                            HeadAlign::End,
+                            Some(COL_TOKEN_W),
+                            cx,
+                        )
+                    })),
             ),
     )
 }
@@ -6008,6 +6036,7 @@ fn metric_cells(
     status: SharedString,
     sync: SharedString,
     tokens: SharedString,
+    columns: ListColumns,
 ) -> gpui::Div {
     let theme = theme();
     let mut dot = div()
@@ -6026,10 +6055,10 @@ fn metric_cells(
         .gap(px(8.))
         .text_xs()
         .text_color(theme.muted)
-        .child(origin_cell(index, origin))
+        .children(columns.origin.then(|| origin_cell(index, origin)))
         .child(dot)
         .child(metric_text(sync, COL_SYNC_W))
-        .child(metric_text(tokens, COL_TOKEN_W))
+        .children(columns.tokens.then(|| metric_text(tokens, COL_TOKEN_W)))
 }
 
 /// The `remote` / `local` badge of a row inside its fixed column. Skills
@@ -6146,6 +6175,7 @@ fn inventory_group(
     rows: &[usize],
     note: &Option<SharedString>,
     entries: &[Entry],
+    columns: ListColumns,
     cache: &InventoryCache,
     build: std::ops::Range<usize>,
     selected: Option<usize>,
@@ -6185,6 +6215,7 @@ fn inventory_group(
             Kind::Skill => cache.skill_sort,
             Kind::Mcp => cache.mcp_sort,
         },
+        columns,
         cx,
     ));
     let glyph = if kind == Kind::Skill { "skill" } else { "plug" };
@@ -6209,6 +6240,7 @@ fn inventory_group(
                 cache.status[index].clone(),
                 sync,
                 tokens,
+                columns,
             ))
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -7543,6 +7575,52 @@ mod dev_contract_tests {
 }
 
 #[cfg(test)]
+mod command_row_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Footer(Rc<Cell<usize>>);
+
+    impl Render for Footer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let runs = self.0.clone();
+            div()
+                .size_full()
+                .child(command_caption("Maintenance"))
+                .child(command_row(
+                    "reload",
+                    "refresh",
+                    "Reload",
+                    "Reload the inventory",
+                    None,
+                    false,
+                    move |_, _, _| runs.set(runs.get() + 1),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn enter_and_space_run_a_focused_command_once(cx: &mut gpui::TestAppContext) {
+        let runs = Rc::new(Cell::new(0));
+        let counted = runs.clone();
+        cx.update(ely_gpui_component::init_for_tests);
+        let (_, cx) = cx.add_window_view(move |_, _| Footer(counted));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        for (presses, key) in ["enter", "space"].into_iter().enumerate() {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            assert_eq!(runs.get(), presses + 1, "{key}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod view_tests {
     use super::*;
 
@@ -7718,16 +7796,29 @@ mod view_tests {
     }
 
     #[test]
-    fn origin_badge_fits_the_fixed_row_grid() {
-        // 320pt sidebar; the label still keeps room after the five fixed columns.
-        let trailing = COL_ORIGIN_W + COL_DOT_W + COL_SYNC_W + COL_TOKEN_W + 3. * 8.;
-        let chrome = 2. * SIDEBAR_INSET + 2. * 8. + 16. + 2. * 8.;
-        assert!(
-            320. - chrome - trailing >= 80.,
-            "name room {}",
-            320. - chrome - trailing
+    fn the_list_drops_columns_before_the_name() {
+        let all = ListColumns {
+            origin: true,
+            tokens: true,
+        };
+        // The default list and the smallest one-pane window keep every column.
+        assert_eq!(list_columns(engine::SIDEBAR_DEFAULT), all);
+        assert_eq!(list_columns(ns_ui::MIN_WINDOW.0 - 40.), all);
+        assert_eq!(
+            list_columns(engine::SIDEBAR_MIN),
+            ListColumns {
+                origin: false,
+                tokens: false
+            }
         );
-        assert!(COL_ORIGIN_W >= 40., "fits the word remote");
+        // Narrower never brings a column back.
+        let mut last = list_columns(engine::SIDEBAR_MAX);
+        for width in (engine::SIDEBAR_MIN as u32..engine::SIDEBAR_MAX as u32).rev() {
+            let now = list_columns(width as f32);
+            assert!(now.origin <= last.origin && now.tokens <= last.tokens);
+            last = now;
+        }
+        const { assert!(COL_ORIGIN_W >= 40., "fits the word remote") };
     }
 
     #[test]

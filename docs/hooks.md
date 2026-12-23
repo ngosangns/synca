@@ -112,6 +112,9 @@ Type "yes" to approve it:
 
 - It requires stdin to be a terminal. There is no `--yes`, environment variable, or non-interactive bypass; off a terminal it exits 6.
 - Typing anything other than `yes` cancels with exit 6. A dry-run never asks.
+- The prompt lists each script file and quotes control characters, so nothing can be hidden by the terminal.
+- The approval covers exactly what was shown: if the hook or a script changes while the prompt waits, nothing is approved.
+- The hash follows symlinked script directories.
 - Approvals are per machine, per hook and per hash. They are not committed and do not travel to another machine.
 - An agent (including a coding agent using the bundled skill) must not run `synca hooks trust`. A human runs it.
 - `synca hooks untrust <id>` withdraws the approval. Existing agent entries are **not** deleted; the next sync reports them as `untrusted`. To remove them, use `synca hooks remove <id>` then `synca hooks sync`.
@@ -208,7 +211,8 @@ The plan has these action kinds:
 | `write_hook` | Missing in the agent file |
 | `update_hook` | synca wrote it before; the render changed |
 | `remove_hook` | synca wrote it before; it is no longer desired |
-| `adopt_hook` | The exact render is already present; record it in the lock without editing |
+| `adopt_hook` | The exact render is already present; record it in the lock without editing. synca did not add it, so it never removes or overwrites it |
+| `keep_hook` | The hook is no longer desired, but synca only adopted its entry, so the entry stays. Delete it by hand if you want it gone |
 | `skip_hook_same` | Already correct |
 | `skip_hook_unsupported` | Event, tool class, or agent unsupported |
 | `conflict_hook` | `untrusted`, `modified_externally`, `not_owned`, or `parse_error` |
@@ -263,7 +267,7 @@ Lossy items appear under the action in text output and in `actions[].lossy` in J
 
 | Exit | When |
 | --- | --- |
-| 2 | Usage: bad flag, unknown event or tool class, secret in a command, unknown agent |
+| 2 | Usage: bad or unknown flag, extra argument, unknown event or tool class, secret in a command, unknown agent |
 | 3 | Unknown hook id |
 | 5 | The operation failed (for example an unreadable hub) |
 | 6 | `hooks trust` off a terminal, or not answered `yes` |

@@ -38,6 +38,26 @@ tasks:
     cmds:
       - task: cli:test
 
+  formal:
+    desc: Model-based tests, TLA+ models and fuzzing (needs Java; results outside the repo)
+    cmds:
+      - node bots/run-bot.mjs --role formal
+
+  uat:
+    desc: Recorded CLI UAT in a sandbox HOME
+    cmds:
+      - node bots/run-bot.mjs --role uat
+
+  uat:window:
+    desc: Window tests and recorded window UAT (macOS desktop)
+    cmds:
+      - node bots/run-bot.mjs --role window
+
+  check:
+    desc: Every check bot (unit, race, formal, UAT, window)
+    cmds:
+      - node bots/run-bot.mjs --role gate
+
   release:build:
     desc: Test and build the release asset in dist/ (no publish)
     cmds:

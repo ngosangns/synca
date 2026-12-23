@@ -101,7 +101,7 @@ func TestReplaceDirWithCopyKeepsOldOnFailure(t *testing.T) {
 		t.Skip("root ignores directory permissions")
 	}
 
-	if err := replaceDirWithCopy(src, dst); err == nil {
+	if err := replaceDirWithCopy(src, dst, false); err == nil {
 		t.Fatal("expected the copy to fail")
 	}
 	if got, _ := os.ReadFile(filepath.Join(dst, "SKILL.md")); string(got) != "old" {
@@ -121,7 +121,7 @@ func TestReplaceDirWithCopySwapsContent(t *testing.T) {
 	mustWrite(t, filepath.Join(dst, "old.txt"), "old")
 	src := filepath.Join(root, "src")
 	mustWrite(t, filepath.Join(src, "SKILL.md"), "new")
-	if err := replaceDirWithCopy(src, dst); err != nil {
+	if err := replaceDirWithCopy(src, dst, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "old.txt")); err == nil {
@@ -139,7 +139,8 @@ func TestForceSymlinkRestoresDirectoryOnFailure(t *testing.T) {
 	link := filepath.Join(root, "agent", "skill")
 	mustWrite(t, filepath.Join(link, "SKILL.md"), "mine")
 	target := filepath.Join(root, "canon", "skill")
-	mustWrite(t, filepath.Join(target, "SKILL.md"), "canon")
+	// Identical content, so the replacement is attempted.
+	mustWrite(t, filepath.Join(target, "SKILL.md"), "mine")
 	// Make the parent read-only after the directory exists: rename out of it fails,
 	// and the original must be intact.
 	parent := filepath.Dir(link)

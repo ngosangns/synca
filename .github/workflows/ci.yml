@@ -8,9 +8,15 @@ on:
 permissions:
   contents: read
 
+# Hosted macOS arm64 runners are often not acquired for this repo, so everything
+# that passes on Linux runs there. The one macOS job uses the Intel label and
+# holds what Linux cannot check: the darwin build of the code and its tests
+# (APFS case folding, /var symlinks, terminal detection, macOS preferences).
+# darwin-arm64 itself is covered by the local gate (bots/run-bot.mjs) and the
+# release build.
 jobs:
   cli:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -18,10 +24,61 @@ jobs:
           go-version-file: go/go.mod
       - name: Vet
         working-directory: go
-        run: go vet ./...
+        run: go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - name: Test
         working-directory: go
         run: go test ./...
-      - name: Build
+      - name: Build (linux and the released darwin-arm64)
         working-directory: go
-        run: make build
+        run: go build ./... && GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/synca" ./cmd/synca
+
+  formal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: TLA+ models
+        run: bash formal/run-specs.sh
+      - name: Race detector
+        working-directory: go
+        run: go test -race ./...
+      - name: Model-based tests
+        working-directory: go
+        run: go test ./internal/core -run TestModel -rapid.checks=1000 -rapid.nofailfile
+      - name: Fuzz
+        run: FUZZTIME=20s bash formal/run-fuzz.sh
+
+  uat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the upgrade UAT builds the last release tag
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - name: CLI UAT
+        run: python3 -B uat/run.py --out "$RUNNER_TEMP/uat"
+      - name: Keep the recordings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uat-recordings
+          path: ${{ runner.temp }}/uat
+
+  macos:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - name: Test
+        working-directory: go
+        run: go test ./...

@@ -13,7 +13,7 @@ import (
 
 // HookAction is one step of a hooks plan. Kind is a snake_case tag:
 // write_hook, update_hook, remove_hook, adopt_hook, skip_hook_same,
-// skip_hook_unsupported, conflict_hook.
+// keep_hook, skip_hook_unsupported, conflict_hook.
 type HookAction struct {
 	Kind   string      `json:"kind"`
 	Hook   string      `json:"hook,omitempty"`
@@ -88,7 +88,7 @@ func PlanSyncHooks(filter []AgentKind, policy ConflictPolicy) (*HooksPlan, error
 	sort.Strings(ids)
 	untrusted := map[string]bool{}
 	for _, ad := range hookAdapters() {
-		if len(filter) > 0 && !agentIn(ad.agent, filter) {
+		if filter != nil && !agentIn(ad.agent, filter) {
 			continue
 		}
 		var edit *hookFileEdit
@@ -256,8 +256,11 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 			oldIdx := findItem(oldEv, le.EntryHash)
 			switch {
 			case same >= 0:
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group)}
+				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), Adopted: true}
 				act.Kind = "adopt_hook"
+			case oldIdx >= 0 && le.Adopted:
+				write("write_hook")
+				act.Reason = "kept_old_entry_synca_did_not_add"
 			case oldIdx >= 0 && le.Event == rh.Event:
 				oldEv.items[oldIdx] = append([]byte(nil), rh.Group...)
 				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), CreatedEvent: le.CreatedEvent}
@@ -286,7 +289,7 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 			}
 		default:
 			if same >= 0 {
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group)}
+				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), Adopted: true}
 				act.Kind = "adopt_hook"
 			} else {
 				write("write_hook")
@@ -306,11 +309,15 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 		le := lockEntries[id]
 		act := HookAction{Kind: "remove_hook", Hook: id, Agent: agent, Path: path, Event: le.Event}
 		ev := doc.find(le.Event)
-		if idx := findItem(ev, le.EntryHash); idx >= 0 {
+		switch idx := findItem(ev, le.EntryHash); {
+		case idx < 0:
+			act.Reason = "already_absent"
+		case le.Adopted:
+			act.Kind = "keep_hook"
+			act.Reason = "synca_did_not_add_it"
+		default:
 			removeItem(doc, le.Event, idx, le.CreatedEvent)
 			changed = true
-		} else {
-			act.Reason = "already_absent"
 		}
 		edit.lockDel = append(edit.lockDel, id)
 		plan.Actions = append(plan.Actions, act)
@@ -503,6 +510,11 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 	if len(plan.edits) == 0 {
 		return log, nil
 	}
+	unlock, err := lockWrites()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	lock, err := LoadHookLock()
 	if err != nil {
 		return nil, err

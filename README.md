@@ -35,7 +35,7 @@ A skill detail in a narrow (390 pt) window: the list and the detail become separ
 macOS arm64 only. Asset name: `synca-vX.Y.Z-darwin-arm64`. `SHA256SUMS` is for a manual check. `synca update` verifies the GitHub asset digest instead.
 
 ```bash
-TAG=v0.4.0
+TAG=v0.8.0
 ASSET=synca-${TAG}-darwin-arm64
 VER=${TAG#v}
 mkdir -p ~/.local/share/synca/bin ~/.local/bin
@@ -75,13 +75,13 @@ task install        # builds, copies to ~/.local/share/synca/bin/synca-<VERSION>
 | `task dev:install` | Build the window in `apps/synca-gpui` and install `Synca Dev.app` into `~/Applications` |
 | `task dev:install:all` | `task install`, then `task dev:install` |
 
-The version lives in the root `VERSION` file and must match `Version` in `go/internal/core/models.go`; the release script and CI refuse a tag that does not match. CI (`.github/workflows/ci.yml`) vets, tests and builds the CLI. `release.yml` builds the asset on a `v*` tag push.
+The version lives in the root `VERSION` file and must match `Version` in `go/internal/core/models.go`; the release script and CI refuse a tag that does not match. CI (`.github/workflows/ci.yml`) runs vet, tests, the formal checks and the CLI UAT on Ubuntu, and `go test` once on Intel macOS; darwin-arm64 is checked by the local gate (`task check`). `release.yml` builds the asset on a `v*` tag push.
 
 ## Usage
 
 ```bash
 synca                 # print help (same as synca help)
-synca --version       # synca 0.4.0
+synca --version       # synca 0.8.0
 ```
 
 ```text
@@ -89,7 +89,7 @@ synca skills <list|install|remove> [flags]
 synca mcp <list|add|remove|update|probe|search|browse|info|install|export|import> [flags]
 synca hooks <list|add|remove|trust|untrust|sync> [flags]
 synca sync <skills|mcp|hooks|all> [flags]
-synca provider clear <name> [--scope --cwd --yes --dry-run --json]
+synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run --json]
 synca doctor [--scope --cwd --agents --json]
 synca skill <install|check> [--dest DIR] [--json]
 synca update [--check] [--json] [--force]
@@ -103,7 +103,7 @@ synca schema [--json] [<command>]
 | --- | --- |
 | `--scope user\|project` | Default `user`. `project` needs a git repo (see [Scope](#scope)) |
 | `--cwd <dir>` | Where to look for the project root. Default `.` |
-| `--agents a,b,c` | Restrict to these agents. Unknown names are ignored for skills and MCP (an empty result means all agents); `hooks add` rejects an unknown agent |
+| `--agents a,b,c` | Restrict to these agents. `none` selects no agent, so only the hub changes (not for `hooks add`). An unknown or empty name is a usage error (exit 2) and nothing is changed |
 | `--dry-run` | Print the plan and change nothing |
 | `--json` | One JSON document on stdout. Every command accepts it except `hooks trust` |
 | `--yes` | Confirm a destructive command. Required off a TTY for `skills remove --purge`, `mcp remove`, `hooks sync --on-conflict keep-source`, and `sync` with `keep-source` or `keep-target`. `provider clear` requires it even on a TTY |
@@ -112,7 +112,7 @@ synca schema [--json] [<command>]
 | `--strict` | `sync hooks` and `sync all`. Exit 7 when a hook was skipped because no person approved it |
 | `--no-hooks` | `sync all` only. Leave hooks out of the run |
 
-Flags take `--flag value` or `--flag=value`.
+Flags take `--flag value` or `--flag=value`; a value that starts with `-` needs the `=` form. Every command refuses, with exit 2 and before it writes anything: an unknown flag, a single-dash flag such as `-agents` (only `-h` and `-V` exist), a flag without its value or with an empty one, a repeated flag (`--env`, `--header` and `--arg` repeat), a `true|false` flag with any other value, and an argument the command does not take. `--help` anywhere still prints help.
 
 ### List
 
@@ -146,6 +146,10 @@ synca skills remove my-skill --purge --yes
 - a `https://skills.sh/<owner>/<repo>/<skill>` URL.
 
 Remote sources are cloned with `git clone --depth 1` into a temp dir that is removed afterwards. `git` must be installed. A skill's key is its `SKILL.md` `name`, not the folder name; `remove` works on that key.
+
+#### What synca will not replace
+
+An agent folder that holds its own content (not an exact copy of the skill) is kept by `install`, `sync` and `remove` without `--purge`, and the plan notes it. `keep-source`, `keep-target` and `--purge` are the ways to replace or delete it. Every folder or config synca replaces or removes is first copied to `~/.local/state/synca/backups/<time>/<original path>`. Writing commands take one lock, so two synca runs never interleave.
 
 #### Origin: remote or local
 
@@ -231,7 +235,7 @@ synca mcp import https://example.com/mcp-catalog.json --yes
 
 The installed key is the last segment of the registry name (`ai.2kw/mcp-server` is `mcp-server`); `--name` overrides it. Applying over an existing key needs `--force`, while a dry-run adds a note instead of failing. `--env KEY=VAL` fills a declared variable before its literal value and default; `--arg NAME=VAL` fills an argument (a named flag uses its name without dashes, a positional one uses its `valueHint` or `argN`). Required env vars, variables and arguments without a value exit 2 and list only names. `--header NAME=VAL` fills a remote header: it overrides a registry header value and satisfies a required header (missing ones exit 2 with names only); an optional header without a value is skipped with a note, and a secret-looking one is shown masked in the plan. A successful install records its registry source in the MCP lock file. `--dry-run` still fetches the registry, it only writes nothing. sse keeps the same rule as `mcp add`: it becomes `http` unless the URL ends in `/sse`, and the plan says so.
 
-`mcp update [names...] [--version V]` re-reads the recorded registry source of each server and reinstalls the current version: env and header values already in the config are kept, a changed version is planned as an update (`upsert_mcp_hub`, `write_mcp_agent`, `record_mcp_origin`), an identical fingerprint reports `up to date:` and a server without a recorded source errors with its name. A newly required env var without a value asks for `--env KEY=VAL` and that server is left out of the plan. `--dry-run` and `--json` behave like `mcp add`.
+`mcp update [names...] [--version V] [--arg NAME=VAL]` re-reads the recorded registry source of each server and reinstalls the current version: env, header and argument values already in the config are kept (`--arg` sets a new one, for a single server), a changed version is planned as an update (`upsert_mcp_hub`, `write_mcp_agent`, `record_mcp_origin`), an identical fingerprint reports `up to date:` and a server without a recorded source errors with its name. A newly required env var without a value asks for `--env KEY=VAL` and that server is left out of the plan. A server that fails to update (registry error, missing value, or named on the command line but gone from the hub) gets a `failed:` or `missing:` note; the other servers are still updated and the command exits 5, also with `--dry-run`. With `--json` stdout still holds the one plan document and the failure line goes to stderr. `--dry-run` and `--json` otherwise behave like `mcp add`.
 
 `mcp probe [names...]` connects to each server (initialize, then `tools/list`, `resources/list` and `prompts/list`) and estimates its context cost: every definition serialized as JSON, bytes / 4. Streamable HTTP, legacy SSE and stdio transports are supported — stdio commands run locally. Disabled servers are skipped. Each server gets `--timeout` seconds (default 15) and four servers run at once. Results are cached in `.mcp-probe.json` keyed by a config fingerprint, so `mcp list` serves them until the config changes; `mcp list --json` then carries `tokens`, `probed_at`, `probe_ok` and `probe_error`. A failed server is a row in the output, not a command failure. The cache holds measurements only — no env, header or URL secret values.
 
@@ -267,7 +271,7 @@ Action kinds for skills and MCP: `ensure_canonical_copy`, `symlink_skill`, `unli
 | `keep-source` | Prefer canonical / Agents (or first) content; overwrite others + symlink/write. Needs `--yes` off a TTY |
 | `keep-target` | Prefer the first agent copy whose content differs from the source; promote it to the hub and sync out. Needs `--yes` off a TTY |
 
-Never silent overwrite. A dry-run does not need `--yes`.
+Never silent overwrite. A dry-run does not need `--yes`. `--agents` also limits which agent copies a conflict policy replaces.
 
 ### Hooks
 
@@ -305,9 +309,16 @@ synca hooks sync
 ```bash
 synca provider clear kiro --dry-run
 synca provider clear kiro --scope user --yes
+synca provider clear kiro --all-mcp --dry-run   # also your own MCP servers
 ```
 
-Deletes one agent's skill copies and MCP server entries in the scope. It refuses without `--yes` (unless `--dry-run`) and exits 6, including on a TTY. It never touches `.synca/local` or `.agents`, and only removes the MCP server table or key from the agent's config, not the rest of the file. `agents` is not a valid provider. `--json` prints `{dryRun, scope, provider, lines}` where `lines` are the same strings as the text output.
+Deletes, in the scope, what synca put in one agent:
+
+- **Skills:** links into `.synca/local` or `.agents`, and folders identical to the hub's copy. Every other skill, link and file is kept and listed with `kept:`.
+- **MCP servers:** only the entries synca added to that agent's config and that nobody changed since. synca records each one, as a hash without values, in `~/.local/state/synca/mcp-written.json`. Every other server is kept and listed with `kept:` and the reason: no record (you added it, or synca wrote it before 0.8.0, or synca only wrote over an entry that was already there), or the entry changed after synca wrote it.
+- `--all-mcp` removes every MCP server of that agent, including your own. Run it with `--dry-run` first.
+
+It refuses without `--yes` (unless `--dry-run`) and exits 6, including on a TTY. It never touches `.synca/local` or `.agents`, leaves the rest of the agent's config file as it was, and does not touch hooks. `agents` is not a valid provider. `--json` prints `{dryRun, scope, provider, lines}` where `lines` are the same strings as the text output.
 
 ### Update
 
@@ -351,7 +362,7 @@ synca skill check --json
 | --- | --- |
 | 2 | Usage: unknown flag, bad argument, unknown command, unknown event or tool class, secret in a hook command |
 | 3 | Unavailable: missing path or source, no git root for `--scope project`, or an unknown hook id |
-| 5 | The operation failed |
+| 5 | The operation failed, or `mcp update` could not update a server |
 | 6 | A destructive command had no `--yes` off a TTY, or `hooks trust` was not run by a person at a terminal or was not answered `yes` |
 | 7 | `--strict`: `sync hooks` or `sync all` skipped a hook that was not approved |
 | 8 | `doctor` or `skill check` found drift, or `hooks add` found the id already exists |
@@ -442,6 +453,22 @@ Hook files (user scope only):
 | Grok | `~/.grok/hooks/synca.json` | Owned by synca |
 | Devin | `~/.config/devin/config.json` | Shared; only the top-level `hooks` member is edited |
 
+## Checks
+
+Every check runs against a temporary `HOME`. Each bot writes `summary.md`, `summary.json` and `run.log` outside the repository (`$UAT_RESULTS_DIR`, else `~/synca-uat/results`).
+
+```bash
+task test                                  # go vet, go test
+task formal                                # model-based tests, TLA+ (needs Java), fuzzing
+task uat                                   # recorded CLI UAT
+task uat:window                            # window tests and recorded window UAT (macOS desktop)
+task check                                 # all of the above
+node bots/run-bot.mjs --role upgrade       # state from the last release
+node bots/run-bot.mjs --report             # past runs
+```
+
+[formal/README.md](formal/README.md) lists the invariants and what is not covered. [uat/README.md](uat/README.md) describes the UAT.
+
 ## Window
 
 The window is the `synca-gpui` crate in `apps/synca-gpui`. It has its own Cargo workspace and links the shared chrome crate `ns-ui` from the `ns-gpui` repo. It shells out to `~/.local/bin/synca` (or `synca` on `PATH`), so install the CLI first.
@@ -459,7 +486,7 @@ What it does, all through the CLI:
 - Skill detail with a file tree and Markdown preview; Sync this, Remove. Remove deletes the canonical copy and every agent link. Unlink and purge stay on the CLI.
 - One **Install…** button opens one dialog with two tabs: **Skill** (local folder, remote Git source, skills.sh, JSON) and **MCP server** (local process, HTTP, SSE, JSON). Each tab keeps what you typed when you switch; ⌘1 and ⌘2 switch tabs, Left and Right move between them when the tab row has focus, and Escape closes the dialog.
 - Sync runs a `--dry-run` first and shows the plan; conflicts can be skipped or resolved per entry.
-- Activity panel (command log) and Settings panel: turn agents on or off, delete one agent's data (`provider clear`), check for updates.
+- Activity panel (command log) and Settings panel: turn agents on or off, delete the skills and MCP servers synca added to one agent (`provider clear`), check for updates.
 
 Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 

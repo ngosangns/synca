@@ -140,7 +140,7 @@ func commandSpecs() []commandSpec {
 			path:       "mcp add",
 			summary:    "Add an MCP server to the hub and agent configs. --env KEY=VAL is masked in the plan",
 			mutates:    true,
-			flags:      []string{"--transport", "--command", "--url", "--env", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--json"},
+			flags:      []string{"--transport", "--command", "--url", "--env", "--header", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--json"},
 			schemaFile: "manage-plan.json",
 		},
 		{
@@ -150,6 +150,13 @@ func commandSpecs() []commandSpec {
 			destructive: true,
 			flags:       []string{"--scope", "--cwd", "--agents", "--keep-hub", "--yes", "--dry-run", "--json"},
 			schemaFile:  "manage-plan.json",
+		},
+		{
+			path:       "mcp update",
+			summary:    "Re-read the registry for servers installed from it and rewrite the ones that changed. Env and header values are kept. Exits 5 when a server fails to update",
+			mutates:    true,
+			flags:      []string{"--version", "--arg", "--scope", "--cwd", "--agents", "--dry-run", "--json"},
+			schemaFile: "manage-plan.json",
 		},
 		{
 			path:       "mcp probe",
@@ -179,7 +186,7 @@ func commandSpecs() []commandSpec {
 			path:       "mcp install",
 			summary:    "Install an MCP server from the official registry. --dry-run still fetches the registry and writes nothing; an existing key needs --force",
 			mutates:    true,
-			flags:      []string{"--version", "--name", "--transport", "--package", "--env", "--arg", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--force", "--json"},
+			flags:      []string{"--version", "--name", "--transport", "--package", "--env", "--header", "--arg", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--force", "--json"},
 			schemaFile: "manage-plan.json",
 		},
 		{
@@ -245,7 +252,7 @@ func commandSpecs() []commandSpec {
 		},
 		{
 			path:       "hooks untrust",
-			summary:    "Withdraw the approval of a hook. hooks sync removes it from agents",
+			summary:    "Withdraw the approval of a hook. Entries already written stay until hooks remove and hooks sync",
 			mutates:    true,
 			flags:      []string{"--json"},
 			schemaFile: "hooks-trust.json",
@@ -259,10 +266,10 @@ func commandSpecs() []commandSpec {
 		},
 		{
 			path:        "provider clear",
-			summary:     "Delete one agent's skill copies and MCP entries in this scope",
+			summary:     "Delete the skills and MCP servers synca put in one agent in this scope; others are kept. --all-mcp removes every MCP server of that agent",
 			mutates:     true,
 			destructive: true,
-			flags:       []string{"--scope", "--cwd", "--yes", "--dry-run", "--json"},
+			flags:       []string{"--scope", "--cwd", "--all-mcp", "--yes", "--dry-run", "--json"},
 			schemaFile:  "provider-clear.json",
 		},
 		{

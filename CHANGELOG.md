@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **Window:** the sidebar footer is a list of commands with their full names instead of a grid of buttons: Install…, Reload and Sync all, then a Maintenance group with Check skill updates, Check MCP updates and Restore from lock.
+- **Window:** the Delete data tooltip and confirmation say that MCP servers synca did not add are kept, as `provider clear` has done since 0.8.0.
+
+## 0.8.0
+
+Behaviour changes, check scripts that rely on the old behaviour:
+
+- **Strict arguments:** every command exits 2 and writes nothing for an unknown flag, a single-dash flag such as `-agents`, a missing or empty value, a repeated flag (`--env`, `--header` and `--arg` repeat), a `true|false` flag with another value, or an extra argument. Before, `-agents claude` was ignored and the command applied to every agent, and `sync skills my-skill` synced every skill. A value that starts with `-` needs `--flag=value`. `sync hooks` now rejects `--update` and `--no-registry`.
+- **`provider clear`:** removes only the MCP servers synca added to that agent and nobody changed since; others are kept and listed with `kept:`. New `--all-mcp` removes every server, as before. synca starts recording what it adds in this release (`~/.local/state/synca/mcp-written.json`), so servers written by 0.7.0 or earlier are kept.
+- **Hooks:** an entry that was already in an agent's settings when synca first synced it (`adopt_hook`) is no longer removed or overwritten by `hooks sync`; the plan shows `keep_hook`. Entries adopted by 0.7.0 or earlier are not marked and behave as before.
+
+Also:
+
+- **Hooks:** the OpenCode plugin no longer fails with `write EPIPE` when a hook exits without reading its input. Run `synca hooks sync` to rewrite the plugin.
+- **CI:** runs on Ubuntu, plus one Intel macOS job; hosted macOS arm64 runners were often not acquired.
+- **Window:** readable at every width from 384 up. The list drops the Origin, then the Tokens column before it cuts a name; provider rows stack in a narrow pane; plan, install and confirm dialogs fit a small window and wrap long messages.
+
+## 0.7.0
+
+Behaviour changes, check scripts that rely on the old behaviour:
+
+- **`--agents`:** an unknown or empty name is a usage error (exit 2) and nothing is changed. Before, it was ignored and the command could apply to every agent. `none` selects no agent.
+- **`provider clear`:** removes only the skills synca put in the agent. Your own skills, links and files are kept and listed with `kept:`. MCP entries are still all removed.
+- **`mcp update`:** exits 5 when a server fails to update, also with `--dry-run`; the other servers are still updated.
+- **Window:** with every agent switched off, actions no longer apply to all agents; a partly failed MCP update check still shows its plan.
+
+- **Your files:** `install`, `sync` and `skills remove` without `--purge` keep an agent folder that holds its own content. Replaced or removed folders and configs are backed up under `~/.local/state/synca/backups/`. Writing commands are serialized by a lock.
+- **Fixed, data loss:** a skill name such as `../../x` could write outside the skill folders; sync could delete a skill when one home was a symlink to the other, or drop symlinks inside a folder it adopted; conflict resolution could delete the only copy behind a link, ignored `--agents`, and could leave the conflict in place.
+- **Fixed, configs:** concurrent writes lost entries; unknown keys and large integers survive a rewrite; Grok env is updated by `mcp add`; a dangling config symlink stays a symlink; new files with credentials are 0600.
+- **Fixed, flags:** `--enabled --dry-run` wrote every config, bare `--enabled` disabled the server, and `--dry-run=yes` applied. `skills use --skill` works with folders and Git URLs.
+- **Fixed, hooks and secrets:** approval could cover a command other than the one shown; symlinked script folders were outside the hash; more secret shapes are masked.
+- **Fixed, MCP registry:** `mcp update` keeps argument and URL-variable values (servers with a required argument could not update) and accepts `--arg`. `mcp update` and `--header` are now in `synca schema`.
+- **Window:** the skill and server titles in the registry detail panes are readable, and the sidebar buttons show their labels.
+- **Checks:** TLA+ models, model-based and fuzz tests, CLI and window UAT, and `bots/run-bot.mjs`.
+
 - **Logging:** `--verbose`, `--debug`, `--log-level`, `--log-file` and `SYNCA_LOG`, `SYNCA_DEBUG`, `SYNCA_LOG_FILE` turn on diagnostics on stderr (and an optional 0600 file, rotated at 5 MiB). Stdout and `--json` are unchanged. Secrets are masked. The default level is `warn` and prints nothing new. See README, "Logging and debugging".
 
 ## 0.6.3

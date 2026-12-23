@@ -12,8 +12,8 @@ import (
 // PlanUpdateMcp re-reads the registry for servers whose origin an install
 // recorded and plans config writes for the ones that changed. Env and header
 // values come from the current hub config, so a secret is never re-asked for.
-// A server that fails is noted and the rest still plan.
-func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentKind, version string) (*ManagePlan, error) {
+// A server that fails is noted and listed in plan.Failed, and the rest still plan.
+func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentKind, version string, args map[string]string) (*ManagePlan, error) {
 	lockPath := McpLockPath(scope, cwd)
 	if lockPath == "" {
 		return nil, fmt.Errorf("no project root for project scope")
@@ -71,18 +71,27 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 	ctx, cancel := context.WithTimeout(context.Background(), registryTimeout)
 	defer cancel()
 
-	servers, _ := ReadMcpServers(AgentAgents, hub)
+	servers, err := ReadMcpServers(AgentAgents, hub)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", hub, err)
+	}
 	changed := 0
 	for _, key := range targets {
 		entry := entries[key]
 		current, ok := servers[key]
 		if !ok {
 			plan.Notes = append(plan.Notes, fmt.Sprintf("missing: %s (not in hub %s)", key, hub))
+			// A server asked for by name was not updated. Without names, a
+			// record whose server is gone has nothing to update.
+			if len(keys) > 0 {
+				plan.Failed = append(plan.Failed, key)
+			}
 			continue
 		}
 		rec, err := client.Info(ctx, entry.Source, version)
 		if err != nil {
 			plan.Notes = append(plan.Notes, fmt.Sprintf("failed: %s (%v)", key, err))
+			plan.Failed = append(plan.Failed, key)
 			continue
 		}
 		opts := McpRegistryOptions{
@@ -90,7 +99,18 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 			Env:     current.Env,
 			Headers: current.Headers,
 			Enabled: current.Enabled,
-			Args:    map[string]string{},
+		}
+		// Args are not in the lock: read them back from the config, using the
+		// installed version's declarations when the registry still serves it.
+		installed := &rec.Server
+		if entry.Version != "" && entry.Version != strings.TrimSpace(rec.Server.Version) {
+			if old, err := client.Info(ctx, entry.Source, entry.Version); err == nil {
+				installed = &old.Server
+			}
+		}
+		opts.Args = onlyDeclared(installedArgs(installed, entry.Variant, &current), &rec.Server)
+		for name, value := range args {
+			opts.Args[name] = value
 		}
 		if isPackageVariant(entry.Variant) {
 			opts.PackageType = entry.Variant
@@ -100,6 +120,7 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 		_, next, _, err := McpFromRegistry(&rec.Server, opts)
 		if err != nil {
 			plan.Notes = append(plan.Notes, fmt.Sprintf("failed: %s (%v)", key, err))
+			plan.Failed = append(plan.Failed, key)
 			continue
 		}
 		carryOver(next, &current)
@@ -135,7 +156,7 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 			},
 		})
 	}
-	if changed == 0 && len(plan.Actions) == 0 {
+	if changed == 0 && len(plan.Actions) == 0 && len(plan.Failed) == 0 {
 		plan.Notes = append(plan.Notes, "nothing to update")
 	}
 	return plan, nil
