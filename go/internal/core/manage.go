@@ -84,6 +84,8 @@ type ManagePlan struct {
 	DryRun  bool           `json:"dry_run"`
 	Actions []ManageAction `json:"actions"`
 	Notes   []string       `json:"notes"`
+	// Failed names the servers mcp update could not update.
+	Failed []string `json:"-"`
 }
 
 func skillKeyFromDir(dir string) string {
@@ -745,9 +747,9 @@ func lookupProvider(name string) (AgentKind, bool) {
 	return 0, false
 }
 
-// ClearProvider deletes one provider's skill copies and MCP entries for a scope.
-// The canonical hub is never touched. A skills root that is a symlink is removed
-// as a link only. MCP files keep every key that is not the server table, so a
+// ClearProvider deletes one provider's synca-managed skills and its MCP entries
+// for a scope. The canonical hub is never touched, and neither is a skill synca
+// does not own. A skills root that links to a synca home is removed as a link. MCP files keep every key that is not the server table, so a
 // Grok config or Claude settings file is not wiped.
 func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error) {
 	agent, ok := lookupProvider(name)
@@ -769,11 +771,11 @@ func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error)
 		if r.Agent != agent {
 			continue
 		}
-		line, err := clearSkillsRoot(r.Path, []string{LocalSkillsDir(scope, cwd), InstalledSkillsDir(scope, cwd)}, dryRun)
+		lines, err := clearSkillsRoot(scope, cwd, r.Path, dryRun)
+		log = append(log, lines...)
 		if err != nil {
 			return log, err
 		}
-		log = append(log, line)
 	}
 	for _, r := range McpConfigPaths(scope, cwd) {
 		if r.Agent != agent {
@@ -791,30 +793,119 @@ func ClearProvider(scope Scope, cwd, name string, dryRun bool) ([]string, error)
 	return log, nil
 }
 
-func clearSkillsRoot(root string, homes []string, dryRun bool) (string, error) {
+// clearSkillsRoot removes from one agent's skill folder what synca put there:
+// links into a synca home and folders identical to a home's copy. Everything
+// else is a person's or another tool's and is kept, with a line that says so.
+func clearSkillsRoot(scope Scope, cwd, root string, dryRun bool) ([]string, error) {
 	info, err := os.Lstat(root)
 	if err != nil {
-		return "skills: nothing at " + root, nil
+		return []string{"skills: nothing at " + root}, nil
 	}
-	for _, canonical := range homes {
-		if pathsEqual(root, canonical) || (rootAliasesCanonical(root, canonical) && info.Mode()&os.ModeSymlink == 0) {
-			return "", fmt.Errorf("refusing to delete %s: it is the canonical skills directory", root)
+	homes := []string{LocalSkillsDir(scope, cwd), InstalledSkillsDir(scope, cwd)}
+	isLink := info.Mode()&os.ModeSymlink != 0
+	for _, home := range homes {
+		if pathsEqual(root, home) || (rootAliasesCanonical(root, home) && !isLink) {
+			return nil, fmt.Errorf("refusing to delete %s: it is the canonical skills directory", root)
 		}
 	}
 	verb := "removed"
 	if dryRun {
 		verb = "would remove"
 	}
-	kind := "skills root"
-	if info.Mode()&os.ModeSymlink != 0 {
-		kind = "skills symlink"
+	remove := func(path, kind string) (string, error) {
+		if !dryRun {
+			if err := RemovePath(path); err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("%s %s %s", verb, kind, path), nil
 	}
-	if !dryRun {
-		if err := RemovePath(root); err != nil {
-			return "", err
+	if isLink {
+		if !linksIntoHome(root, homes) {
+			return []string{fmt.Sprintf("kept: %s is a link synca did not make", root)}, nil
+		}
+		line, err := remove(root, "skills symlink")
+		if err != nil {
+			return nil, err
+		}
+		return []string{line}, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var log []string
+	for _, e := range entries {
+		if e.Name() == ".DS_Store" {
+			continue
+		}
+		path := filepath.Join(root, e.Name())
+		if !ownedSkill(path, e.Name(), homes) {
+			log = append(log, fmt.Sprintf("kept: %s is not a synca copy", path))
+			continue
+		}
+		if user := neededBy(scope, cwd, path); user != "" {
+			log = append(log, fmt.Sprintf("kept: %s is what %s links to", path, user))
+			continue
+		}
+		line, err := remove(path, "skill")
+		if err != nil {
+			return log, err
+		}
+		log = append(log, line)
+	}
+	if len(log) == 0 {
+		log = append(log, "skills: nothing in "+root)
+	}
+	return log, nil
+}
+
+// ownedSkill reports whether the entry in an agent's skill folder can go: a
+// link into a synca home, or a second copy of a skill a home holds. A home
+// entry that is itself reached through path is not a second copy.
+func ownedSkill(path, name string, homes []string) bool {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return linksIntoHome(path, homes)
+	}
+	// The home folder need not have the agent folder's name: the key comes
+	// from SKILL.md.
+	key := skillKeyFromDir(path)
+	for _, home := range homes {
+		for _, n := range []string{name, key} {
+			if !safeName(n) {
+				continue
+			}
+			copyAt := filepath.Join(home, n)
+			if !dependsOn(copyAt, path) && redundantDir(path, copyAt) {
+				return true
+			}
 		}
 	}
-	return fmt.Sprintf("%s %s %s", verb, kind, root), nil
+	return false
+}
+
+// linksIntoHome reports whether the link at path points at a synca home or into
+// one, directly or through further links. A dead link into a home counts.
+func linksIntoHome(path string, homes []string) bool {
+	for i := 0; i < 40; i++ {
+		dest, ok := linkDestination(path)
+		if !ok {
+			return false
+		}
+		at := physicalPath(dest)
+		for _, home := range homes {
+			h := physicalPath(home)
+			if h != "" && (at == h || strings.HasPrefix(at, h+string(filepath.Separator))) {
+				return true
+			}
+		}
+		path = dest
+	}
+	return false
 }
 
 func clearAgentMcp(path string, agent AgentKind, dryRun bool) (string, error) {

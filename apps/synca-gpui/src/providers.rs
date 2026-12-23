@@ -683,7 +683,7 @@ fn provider_toggle_row(
                             .id(SharedString::from(format!("clear-{index}-tip")))
                             .flex_none()
                             .tooltip(Tooltip::text(
-                                "Removes this provider’s skills and MCP entries in this scope. The hub stays.",
+                                "Removes this provider’s synca skills and its MCP entries in this scope. Your own skills and the hub stay.",
                             ))
                             .child(warn_button(
                                 SharedString::from(format!("clear-{index}")),
@@ -700,7 +700,7 @@ fn provider_toggle_row(
                                     let id = clear.clone();
                                     this.ask_for(
                                         &format!("Delete {name} data?"),
-                                        "Removes that provider’s skills and MCP entries in this scope. The canonical hub stays. This cannot be undone.",
+                                        "Removes the skills synca put in that provider and all its MCP entries in this scope. Skills of your own and the canonical hub stay. This cannot be undone.",
                                         "Delete data",
                                         Pending::ClearProvider(id),
                                         cx,

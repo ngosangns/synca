@@ -291,11 +291,11 @@ func TestClearProviderKeepsHubAndOtherConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !logHas(log, "removed skills root") || !logHas(log, "mcp server") {
+	if !logHas(log, "removed skill ") || !logHas(log, "mcp server") {
 		t.Fatalf("log=%v", log)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".grok/skills")); err == nil {
-		t.Fatal("grok skills root should be gone")
+	if _, err := os.Lstat(filepath.Join(home, ".grok/skills/fresh-skill")); err == nil {
+		t.Fatal("grok skill should be gone")
 	}
 	canon := filepath.Join(home, ".synca/local/skills/fresh-skill/SKILL.md")
 	if _, err := os.Stat(canon); err != nil {

@@ -112,11 +112,22 @@ func (f *flags) boolVal(name string) *bool {
 var commonBool = map[string]bool{"json": true, "dry-run": true, "purge": true, "yes": true, "check": true, "force": true, "help": true, "version": true, "reveal": true, "strict": true, "no-hooks": true, "keep-hub": true, "contents": true, "no-registry": true, "update": true}
 
 func agentsFilter(f *flags) ([]core.AgentKind, error) {
-	s := f.str("agents", "")
-	if s == "" {
+	v, ok := f.vals["agents"]
+	if !ok {
 		return nil, nil
 	}
-	return core.ParseAgentList(s), nil
+	return core.ParseAgentList(v)
+}
+
+// checkAgentsFlags validates every --agents before any command runs, including
+// a repeated one and one given to a command that does not read it.
+func checkAgentsFlags(args []string) error {
+	for _, v := range parseFlags(args, commonBool).lists["agents"] {
+		if _, err := core.ParseAgentList(v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func cwdOf(f *flags) string {
@@ -180,6 +191,12 @@ func run(args []string) error {
 	}
 	cmd := args[0]
 	rest := args[1:]
+
+	if cmd != "help" && cmd != "--help" && cmd != "-h" && !hasHelp(rest) {
+		if err := checkAgentsFlags(rest); err != nil {
+			return failUsage(jsonIn(args), err.Error(), "see: synca help")
+		}
+	}
 
 	switch cmd {
 	case "help", "--help", "-h":
@@ -247,7 +264,8 @@ COMMON FLAGS:
   --scope <user|project>   default: user
   --cwd <dir>              project root hint (default: .)
   --json                   machine-readable output
-  --agents <a,b,c>         restrict to agents (grok, devin, kiro, opencode, claude, cursor)
+  --agents <a,b,c>         restrict to agents (grok, devin, kiro, opencode, claude, cursor);
+                           none selects no agent, an unknown name is an error
   --dry-run                plan only
   --yes                    confirm a destructive command when stdin is not a TTY
   --on-conflict <policy>   skip|keep-source|keep-target
@@ -313,6 +331,8 @@ func printMcpHelp() {
   synca mcp export [--out FILE] [--scope user|project] [--cwd <dir>] [--json]
   synca mcp import <file|url> [--scope user|project] [--cwd <dir>]
                   [--agents a,b] [--dry-run] [--yes] [--json]
+
+mcp update exits 5 when a server fails to update; the others are still updated.
 
 --keep-hub removes the server from the selected agent configs and keeps it in
 the hub; the next sync adds it back. It needs --agents.
@@ -392,6 +412,9 @@ keep-source and keep-target overwrite data and need --yes when stdin is not a TT
 func printProviderHelp() {
 	fmt.Print(`USAGE:
   synca provider clear <name> [--scope --cwd --yes --dry-run --json]
+
+Removes the skills synca put in that agent and all its MCP entries. Skills,
+links and files synca does not own are kept and listed.
 `)
 }
 

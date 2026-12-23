@@ -88,7 +88,7 @@ func PlanSyncHooks(filter []AgentKind, policy ConflictPolicy) (*HooksPlan, error
 	sort.Strings(ids)
 	untrusted := map[string]bool{}
 	for _, ad := range hookAdapters() {
-		if len(filter) > 0 && !agentIn(ad.agent, filter) {
+		if filter != nil && !agentIn(ad.agent, filter) {
 			continue
 		}
 		var edit *hookFileEdit

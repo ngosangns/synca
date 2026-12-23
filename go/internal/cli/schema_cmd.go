@@ -153,7 +153,7 @@ func commandSpecs() []commandSpec {
 		},
 		{
 			path:       "mcp update",
-			summary:    "Re-read the registry for servers installed from it and rewrite the ones that changed. Env and header values are kept",
+			summary:    "Re-read the registry for servers installed from it and rewrite the ones that changed. Env and header values are kept. Exits 5 when a server fails to update",
 			mutates:    true,
 			flags:      []string{"--version", "--arg", "--scope", "--cwd", "--agents", "--dry-run", "--json"},
 			schemaFile: "manage-plan.json",
@@ -266,7 +266,7 @@ func commandSpecs() []commandSpec {
 		},
 		{
 			path:        "provider clear",
-			summary:     "Delete one agent's skill copies and MCP entries in this scope",
+			summary:     "Delete the skills synca put in one agent and all its MCP entries in this scope; other skills are kept",
 			mutates:     true,
 			destructive: true,
 			flags:       []string{"--scope", "--cwd", "--yes", "--dry-run", "--json"},

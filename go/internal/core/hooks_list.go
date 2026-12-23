@@ -84,7 +84,7 @@ func ListHooks(filter []AgentKind) ([]HookInfo, error) {
 			info.OnFailure = "continue"
 		}
 		for _, ad := range hookAdapters() {
-			if len(filter) > 0 && !agentIn(ad.agent, filter) {
+			if filter != nil && !agentIn(ad.agent, filter) {
 				continue
 			}
 			s, ok := state[id][ad.agent.String()]

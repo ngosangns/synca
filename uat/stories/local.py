@@ -252,6 +252,38 @@ def providers_and_clear(s):
 
 
 @story
+def clear_keeps_skills_of_your_own(s):
+    source = s.skill("src", "demo")
+    s.run("skills", "install", str(source))
+    mine = s.skill(".claude/skills", "mine")
+    outside = s.skill("dotfiles", "linked")
+    s.path(".claude/skills/linked").symlink_to(outside)
+    for flag in (["--dry-run"], ["--yes"]):
+        out = s.run("provider", "clear", "claude", *flag).out
+        s.check("kept: " + str(mine) in out, "own skill reported: " + out)
+        s.check("kept: " + str(s.path(".claude/skills/linked")) in out, "own link reported: " + out)
+    s.check((mine / "SKILL.md").exists(), "own skill survives")
+    s.check(s.path(".claude/skills/linked").is_symlink(), "own link survives")
+    s.check(not s.path(".claude/skills/demo").is_symlink(), "synca skill removed")
+
+
+@story
+def misspelled_agent_changes_nothing(s):
+    s.run("skills", "install", str(s.skill("src", "demo")))
+    s.run("mcp", "add", "files", "--command", "/bin/echo")
+    before = s.snapshot()
+    for command in (["mcp", "remove", "files", "--yes"], ["skills", "remove", "demo", "--purge", "--yes"],
+                    ["sync", "all", "--yes", "--no-registry"], ["mcp", "add", "x", "--command", "/bin/echo"],
+                    ["doctor"]):
+        for names in ("calude", "claude,calude", ""):
+            result = s.run(*command, "--agents", names, code=2)
+            s.check("--agents" in result.err, "names the flag: " + result.err)
+    s.check(s.snapshot() == before, "a rejected command wrote")
+    s.run("mcp", "add", "hubonly", "--command", "/bin/echo", "--agents", "none")
+    s.check("hubonly" not in s.read(".claude.json"), "none writes no agent")
+
+
+@story
 def bundled_skill(s):
     s.run("skill", "check", code=3)
     s.run("skill", "install", "--json")

@@ -39,11 +39,7 @@ func runDoctor(args []string) error {
 	if err != nil {
 		return failUsage(jsonOut, err.Error(), "see: synca doctor --help")
 	}
-	if _, explicit := f.vals["agents"]; explicit {
-		if filter == nil {
-			filter = []core.AgentKind{}
-		}
-	} else {
+	if _, explicit := f.vals["agents"]; !explicit {
 		filter = doctorPreference()
 	}
 	report, err := core.Doctor(scope, cwdOf(f), filter)

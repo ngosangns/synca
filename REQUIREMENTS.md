@@ -74,6 +74,10 @@ synca schema [--json] [<command>]
 synca update [--check] [--json] [--force]
 ```
 
+- An unknown `--agents` name is an error; it never widens a command. `none` selects no agent.
+- `provider clear` removes only the skills synca owns; it never deletes a skill the user created.
+- `mcp update` exits non-zero when a server fails to update.
+
 The bundled skill (`skills/synca`, embedded in the binary) ships read-only helpers `status.sh` and `plan.sh` and the side-effect-limited `hook-scaffold.sh`.
 
 ## Update

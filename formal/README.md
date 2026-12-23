@@ -36,6 +36,9 @@ The models are written by hand. They check the design, and the tests check that 
 | Writes are atomic and replaced files are backed up | safety tests |
 | A rewrite keeps what synca does not manage | `FuzzSettingsSplice`, `FuzzParseHooksFile`, safety tests |
 | Approval covers exactly what was shown, and v0.6.3 approvals stay valid | safety tests, `TestHookHashKeepsV063Approvals` |
+| An unknown `--agents` name changes nothing | `TestUnknownAgentNameStopsEveryCommand`, UAT |
+| `provider clear` keeps skills synca does not own | `TestClearProvider*`, UAT |
+| A failed `mcp update` exits non-zero | `TestMcpUpdateFailureExitsNonZero`, UAT |
 | Secrets never reach output or logs | `FuzzSecretsNeverSurviveMasking`, UAT canary |
 
 ## Not covered
@@ -45,6 +48,5 @@ The models are written by hand. They check the design, and the tests check that 
 - Directories are not fsynced after a rename, so a power cut is not covered.
 - The Grok writer re-encodes TOML: comments and key order are lost (the old file is backed up).
 - Hook approval gates writing, not execution: editing a script after sync changes what runs until the next sync reports it. Scripts outside the hook folder are not hashed.
-- `provider clear` deletes the whole agent skills folder, including skills synca did not put there (it needs `--yes`).
-- Unknown names in `--agents` are ignored for skills and MCP, so a command with only a misspelled name acts on every agent.
+- `provider clear` removes every MCP server from the agent config, including hand-added ones (it needs `--yes`; skills synca does not own are kept).
 - Linux and Windows are not checked.

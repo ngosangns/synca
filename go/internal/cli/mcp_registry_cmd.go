@@ -286,7 +286,15 @@ func runMcpUpdate(f *flags, jsonOut bool) error {
 			return applyFailed(jsonOut, log, err)
 		}
 	}
-	return finishManage(plan, log, dry, jsonOut)
+	if err := finishManage(plan, log, dry, jsonOut); err != nil {
+		return err
+	}
+	if len(plan.Failed) > 0 {
+		// The plan is already on stdout, so this goes to stderr only and
+		// --json stays one document.
+		return &ExitError{Code: ExitFailed, Msg: "mcp update failed for " + strings.Join(plan.Failed, ", ")}
+	}
+	return nil
 }
 
 func parseArgPairs(pairs []string) (map[string]string, error) {

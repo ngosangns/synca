@@ -39,6 +39,7 @@ class Fake:
     def __init__(self):
         self.rev = 1
         self.mcp_version = "1.0.0"
+        self.broken = set()  # registry names that answer 500
         self.requests = []
         fake = self
 
@@ -141,6 +142,8 @@ class Fake:
             return ok({"servers": [self.server_record(n, self.mcp_version) for n in page], "metadata": meta})
         match = re.match(r"^/v0\.1/servers/(io\.uat/(?:files|web))/versions/(.+)$", path)
         if match:
+            if match[1] in self.broken:
+                return 500, {"error": "boom"}, {}
             version = self.mcp_version if match[2] == "latest" else match[2]
             return ok(self.server_record(match[1], version))
         if path == "/catalog.json":

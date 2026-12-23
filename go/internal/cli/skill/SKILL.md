@@ -162,7 +162,7 @@ Hook JSON shapes:
 
 ```bash
 synca skills list|install|remove
-synca mcp list|add|remove|search|browse|info|install
+synca mcp list|add|remove|update|search|browse|info|install
 synca hooks list|add|remove|trust|untrust|sync
 synca sync skills|mcp|hooks|all [--dry-run] [--on-conflict skip|keep-source|keep-target] [--key name] [--agents a,b] [--yes] [--strict] [--no-hooks] [--json]
 synca provider clear <name> [--yes] [--dry-run] [--json]
@@ -175,7 +175,9 @@ synca update [--check] [--force] [--json]
 
 - `--key` applies to `sync skills` and `sync mcp` only. `sync all` and `sync hooks` reject it.
 - `--strict` applies to `sync hooks` and `sync all`; `--no-hooks` applies only to `sync all`.
-- `--agents` restricts agents; for skills and MCP unknown names are ignored, and an empty result means all agents. `hooks add` validates agent names and rejects an unknown one. Hooks accept `--agents` on `list` and `sync`.
+- `--agents` restricts agents. An unknown or empty name is a usage error (exit 2) and nothing changes. `none` selects no agent, so only the hub changes (not for `hooks add`). Hooks accept `--agents` on `add`, `list` and `sync`.
+- `provider clear <name>` removes only the skills synca put in that agent (links into a synca home and copies identical to the hub's) and lists everything else as `kept:`. It removes **all** MCP servers from that agent's config, including hand-added ones; dry-run first and tell the user.
+- `mcp update` exits 5 when any server fails to update; the others are still updated. Read the `failed:` and `missing:` notes.
 - `--json` prints one document on stdout; every command accepts it except `hooks trust`.
 
 `version --json` prints `name`, `version`, `schemaVersion`, `commit`, and `dirty`.
@@ -202,7 +204,7 @@ Installed at `~/.synca/local/skills/synca/scripts/` (or `<skill-dir>/scripts/` i
 | --- | --- | --- |
 | 2 | usage | Bad flags or arguments |
 | 3 | unavailable | Missing path, source, project root, or hook |
-| 5 | failed | The operation failed |
+| 5 | failed | The operation failed, or `mcp update` could not update a server |
 | 6 | needs-confirm | Destructive command without `--yes` off a TTY, or `hooks trust` off a terminal or not answered `yes` |
 | 7 | unauthorized | `--strict`: a hook was skipped because no person approved it |
 | 8 | conflict | `doctor` or `skill check` found drift, or `hooks add` on an existing id |

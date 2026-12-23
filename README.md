@@ -103,7 +103,7 @@ synca schema [--json] [<command>]
 | --- | --- |
 | `--scope user\|project` | Default `user`. `project` needs a git repo (see [Scope](#scope)) |
 | `--cwd <dir>` | Where to look for the project root. Default `.` |
-| `--agents a,b,c` | Restrict to these agents. Unknown names are ignored for skills and MCP (an empty result means all agents); `hooks add` rejects an unknown agent |
+| `--agents a,b,c` | Restrict to these agents. `none` selects no agent, so only the hub changes (not for `hooks add`). An unknown or empty name is a usage error (exit 2) and nothing is changed |
 | `--dry-run` | Print the plan and change nothing |
 | `--json` | One JSON document on stdout. Every command accepts it except `hooks trust` |
 | `--yes` | Confirm a destructive command. Required off a TTY for `skills remove --purge`, `mcp remove`, `hooks sync --on-conflict keep-source`, and `sync` with `keep-source` or `keep-target`. `provider clear` requires it even on a TTY |
@@ -235,7 +235,7 @@ synca mcp import https://example.com/mcp-catalog.json --yes
 
 The installed key is the last segment of the registry name (`ai.2kw/mcp-server` is `mcp-server`); `--name` overrides it. Applying over an existing key needs `--force`, while a dry-run adds a note instead of failing. `--env KEY=VAL` fills a declared variable before its literal value and default; `--arg NAME=VAL` fills an argument (a named flag uses its name without dashes, a positional one uses its `valueHint` or `argN`). Required env vars, variables and arguments without a value exit 2 and list only names. `--header NAME=VAL` fills a remote header: it overrides a registry header value and satisfies a required header (missing ones exit 2 with names only); an optional header without a value is skipped with a note, and a secret-looking one is shown masked in the plan. A successful install records its registry source in the MCP lock file. `--dry-run` still fetches the registry, it only writes nothing. sse keeps the same rule as `mcp add`: it becomes `http` unless the URL ends in `/sse`, and the plan says so.
 
-`mcp update [names...] [--version V] [--arg NAME=VAL]` re-reads the recorded registry source of each server and reinstalls the current version: env, header and argument values already in the config are kept (`--arg` sets a new one, for a single server), a changed version is planned as an update (`upsert_mcp_hub`, `write_mcp_agent`, `record_mcp_origin`), an identical fingerprint reports `up to date:` and a server without a recorded source errors with its name. A newly required env var without a value asks for `--env KEY=VAL` and that server is left out of the plan. `--dry-run` and `--json` behave like `mcp add`.
+`mcp update [names...] [--version V] [--arg NAME=VAL]` re-reads the recorded registry source of each server and reinstalls the current version: env, header and argument values already in the config are kept (`--arg` sets a new one, for a single server), a changed version is planned as an update (`upsert_mcp_hub`, `write_mcp_agent`, `record_mcp_origin`), an identical fingerprint reports `up to date:` and a server without a recorded source errors with its name. A newly required env var without a value asks for `--env KEY=VAL` and that server is left out of the plan. A server that fails to update (registry error, missing value, or named on the command line but gone from the hub) gets a `failed:` or `missing:` note; the other servers are still updated and the command exits 5, also with `--dry-run`. With `--json` stdout still holds the one plan document and the failure line goes to stderr. `--dry-run` and `--json` otherwise behave like `mcp add`.
 
 `mcp probe [names...]` connects to each server (initialize, then `tools/list`, `resources/list` and `prompts/list`) and estimates its context cost: every definition serialized as JSON, bytes / 4. Streamable HTTP, legacy SSE and stdio transports are supported — stdio commands run locally. Disabled servers are skipped. Each server gets `--timeout` seconds (default 15) and four servers run at once. Results are cached in `.mcp-probe.json` keyed by a config fingerprint, so `mcp list` serves them until the config changes; `mcp list --json` then carries `tokens`, `probed_at`, `probe_ok` and `probe_error`. A failed server is a row in the output, not a command failure. The cache holds measurements only — no env, header or URL secret values.
 
@@ -311,7 +311,7 @@ synca provider clear kiro --dry-run
 synca provider clear kiro --scope user --yes
 ```
 
-Deletes one agent's skill copies and MCP server entries in the scope. It refuses without `--yes` (unless `--dry-run`) and exits 6, including on a TTY. It never touches `.synca/local` or `.agents`, and only removes the MCP server table or key from the agent's config, not the rest of the file. `agents` is not a valid provider. `--json` prints `{dryRun, scope, provider, lines}` where `lines` are the same strings as the text output.
+Deletes, in the scope, the skills synca put in one agent's folder (links into `.synca/local` or `.agents`, and folders identical to the hub's copy) and all of that agent's MCP server entries, including ones added by hand. Every other skill, link and file in the folder is kept and listed with a `kept:` line. It refuses without `--yes` (unless `--dry-run`) and exits 6, including on a TTY. It never touches `.synca/local` or `.agents`, and only removes the MCP server table or key from the agent's config, not the rest of the file. `agents` is not a valid provider. `--json` prints `{dryRun, scope, provider, lines}` where `lines` are the same strings as the text output.
 
 ### Update
 
@@ -355,7 +355,7 @@ synca skill check --json
 | --- | --- |
 | 2 | Usage: unknown flag, bad argument, unknown command, unknown event or tool class, secret in a hook command |
 | 3 | Unavailable: missing path or source, no git root for `--scope project`, or an unknown hook id |
-| 5 | The operation failed |
+| 5 | The operation failed, or `mcp update` could not update a server |
 | 6 | A destructive command had no `--yes` off a TTY, or `hooks trust` was not run by a person at a terminal or was not answered `yes` |
 | 7 | `--strict`: `sync hooks` or `sync all` skipped a hook that was not approved |
 | 8 | `doctor` or `skill check` found drift, or `hooks add` found the id already exists |
@@ -479,7 +479,7 @@ What it does, all through the CLI:
 - Skill detail with a file tree and Markdown preview; Sync this, Remove. Remove deletes the canonical copy and every agent link. Unlink and purge stay on the CLI.
 - One **Install…** button opens one dialog with two tabs: **Skill** (local folder, remote Git source, skills.sh, JSON) and **MCP server** (local process, HTTP, SSE, JSON). Each tab keeps what you typed when you switch; ⌘1 and ⌘2 switch tabs, Left and Right move between them when the tab row has focus, and Escape closes the dialog.
 - Sync runs a `--dry-run` first and shows the plan; conflicts can be skipped or resolved per entry.
-- Activity panel (command log) and Settings panel: turn agents on or off, delete one agent's data (`provider clear`), check for updates.
+- Activity panel (command log) and Settings panel: turn agents on or off, delete one agent's synca skills and MCP entries (`provider clear`), check for updates.
 
 Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 

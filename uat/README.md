@@ -9,7 +9,7 @@ python3 -B uat/run.py                 # everything
 python3 -B uat/run.py --only hook     # stories whose name contains "hook"
 ```
 
-- Stories are in `stories/`: `local.py` (skills, mcp, sync, doctor, providers, errors, parallel writers), `registry.py` (registry search, install, update, restore, Git sources, `update`), `tty.py` (approvals and prompts on a real pseudo-terminal), `upgrade.py` (state written by the newest release tag, read by this build).
+- Stories are in `stories/`: `local.py` (skills, mcp, sync, doctor, providers, rejected `--agents` names, errors, parallel writers), `registry.py` (registry search, install, update, restore, Git sources, `update`), `tty.py` (approvals and prompts on a real pseudo-terminal), `upgrade.py` (state written by the newest release tag, read by this build).
 - Each story leaves `<name>.cast` (asciicast v2, `asciinema play`) and `<name>.log` in the results folder.
 - A full run fails unless every command and every flag in `synca schema --json` was used.
 - Every output is checked for a canary secret and for panics.

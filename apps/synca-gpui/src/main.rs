@@ -1471,10 +1471,20 @@ impl SyncaWindow {
                         this.reload(cx);
                     }
                     After::Plan(title, apply) => {
+                        // `mcp update` exits non-zero when one server fails
+                        // and still plans the rest; that plan is shown.
+                        let partial = !ok
+                            && matches!(apply, Apply::UpdateMcp(_))
+                            && engine::has_actions(&text);
                         if !ok {
-                            let message = engine::failure_message(&text);
+                            let message = if partial {
+                                "Some MCP servers could not be updated — see the plan notes".into()
+                            } else {
+                                engine::failure_message(&text)
+                            };
                             ns_ui::notify(&this.toaster, Severity::Warning, &message, cx);
-                        } else {
+                        }
+                        if ok || partial {
                             let (chips, conflicts) = engine::parse_plan(&text);
                             this.plan = Some(PlanView {
                                 title,

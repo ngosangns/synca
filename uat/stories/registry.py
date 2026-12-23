@@ -126,6 +126,25 @@ def mcp_registry(s):
 
 
 @story
+def mcp_update_reports_failures(s):
+    s.run("mcp", "install", "io.uat/files", "--name", "files", "--env", "UAT_TOKEN=" + CANARY, "--arg", "root=/tmp")
+    s.run("mcp", "install", "io.uat/web", "--header", "Authorization=Bearer " + CANARY)
+    s.fake.mcp_version = "2.0.0"
+    s.fake.broken.add("io.uat/files")
+    try:
+        before = s.snapshot()
+        result = s.run("mcp", "update", "--dry-run", code=5)
+        s.check("failed: files" in result.out and "failed for files" in result.err, "names the server")
+        s.check(s.snapshot() == before, "dry-run wrote")
+        s.run("mcp", "update", "--json", code=5).json()
+        s.check("mcp.example.test/2.0.0" in s.read(".claude.json"), "the other server is still updated")
+    finally:
+        s.fake.broken.clear()
+    s.run("mcp", "update")
+    s.check("@uat/files@2.0.0" in s.read(".claude.json"), "updates once the registry answers")
+
+
+@story
 def update_command_errors(s):
     result = s.run("update", "--check", code=1)
     s.check("update only replaces" in result.out + result.err, "refuses a binary it does not own")

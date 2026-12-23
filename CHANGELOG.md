@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Behaviour changes, check scripts that rely on the old behaviour:
+
+- **`--agents`:** an unknown or empty name is a usage error (exit 2) and nothing is changed. Before, it was ignored and the command could apply to every agent. `none` selects no agent.
+- **`provider clear`:** removes only the skills synca put in the agent. Your own skills, links and files are kept and listed with `kept:`. MCP entries are still all removed.
+- **`mcp update`:** exits 5 when a server fails to update, also with `--dry-run`; the other servers are still updated.
+- **Window:** with every agent switched off, actions no longer apply to all agents; a partly failed MCP update check still shows its plan.
+
 - **Your files:** `install`, `sync` and `skills remove` without `--purge` keep an agent folder that holds its own content. Replaced or removed folders and configs are backed up under `~/.local/state/synca/backups/`. Writing commands are serialized by a lock.
 - **Fixed, data loss:** a skill name such as `../../x` could write outside the skill folders; sync could delete a skill when one home was a symlink to the other, or drop symlinks inside a folder it adopted; conflict resolution could delete the only copy behind a link, ignored `--agents`, and could leave the conflict in place.
 - **Fixed, configs:** concurrent writes lost entries; unknown keys and large integers survive a rewrite; Grok env is updated by `mcp add`; a dangling config symlink stays a symlink; new files with credentials are 0600.

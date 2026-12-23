@@ -265,25 +265,12 @@ func TestDestructiveSyncNeedsYes(t *testing.T) {
 	}
 }
 
-func TestSyncAllRejectsKeyAndUnknownAgentsMeanAll(t *testing.T) {
+func TestSyncRejectsKeyWithAllAndUnknownFlag(t *testing.T) {
 	out, err := runCLI(t, "sync", "all", "--key", "alpha", "--dry-run")
 	assertUsageText(t, out, err, "sync all does not take --key")
 
 	out, err = runCLI(t, "sync", "skills", "--bogus")
 	assertUsageText(t, out, err, `unknown flag "--bogus"`)
-
-	contractHome(t)
-	all, err := runCLI(t, "sync", "skills", "--dry-run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pi, err := runCLI(t, "sync", "skills", "--agents", "pi", "--dry-run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if all != pi {
-		t.Fatalf("--agents pi changed the plan\nall:\n%s\npi:\n%s", all, pi)
-	}
 }
 
 func TestManageJSONAndDestructiveGate(t *testing.T) {
