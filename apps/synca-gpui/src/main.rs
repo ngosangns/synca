@@ -33,8 +33,8 @@ use gpui::{
 };
 use ns_ui::{
     Ask, IconTone, SIDEBAR_INSET, SIDEBAR_ROW_H, SIDEBAR_SECTION_H, SidebarKey, SidebarResize,
-    Tone, button, chip, chrome_busy_resizable, field, icon, icon_button, loading_pane,
-    quiet_button, quiet_button_md, section_label, segmented, sidebar_button, sidebar_empty,
+    Tone, button, chip, chrome_busy_resizable, field, icon, icon_button, icon_tinted, loading_pane,
+    quiet_button, quiet_button_md, section_label, segmented, sidebar_empty,
     sidebar_keys, sidebar_reveal, sidebar_row, sidebar_scroll_tracked, sidebar_step, skeleton_list,
     tab_strip, tab_strip_equal, text_field, theme, working_row,
 };
@@ -2762,88 +2762,176 @@ fn synca_wait(window: &SyncaWindow) -> &'static str {
     }
 }
 
-/// The footer actions share one three-column row: Install…, Reload and Sync
-/// all get equal widths and a label. The bar is pinned under the list so the
-/// rows can use the height above it.
+/// Pinned commands under the list. A three-column button grid clips long
+/// names once the sidebar is near its minimum ("Check u…", "Restore f…").
+/// These are list rows instead: each label stays whole, everyday commands
+/// lead, and the rare ones sit under their own heading.
 fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
     let theme = theme();
+    let entity = cx.entity();
     div()
         .flex_shrink_0()
         .w_full()
-        .px(px(SIDEBAR_INSET))
-        .py(px(SIDEBAR_INSET))
+        .pt(px(4.))
+        .pb(px(6.))
         .flex()
         .flex_col()
-        .gap(px(4.))
         .border_t_1()
         .border_color(theme.border)
+        .child(command_row(
+            &entity,
+            "install",
+            "download",
+            "Install…",
+            "Install a skill, add an MCP server, or search skills.sh",
+            Some("⌘1 Skill · ⌘2 MCP · ⌘3 Registry"),
+            true,
+            |this, cx| this.open_install(InstallTab::Skill, cx),
+        ))
+        .child(command_row(
+            &entity,
+            "reload",
+            "refresh",
+            "Reload",
+            "Reload the inventory",
+            None,
+            false,
+            |this, cx| this.reload(cx),
+        ))
+        .child(command_row(
+            &entity,
+            "sync-all",
+            "sync",
+            "Sync all",
+            "Confirm, then sync every skill and MCP server to the enabled agents",
+            None,
+            false,
+            |this, cx| this.ask_sync_all(cx),
+        ))
+        .child(command_caption("Maintenance"))
+        .child(command_row(
+            &entity,
+            "check-updates",
+            "search",
+            "Check skill updates",
+            "Check skills installed from skills.sh for newer versions (preview first)",
+            None,
+            false,
+            |this, cx| this.plan_updates(Vec::new(), cx),
+        ))
+        .child(command_row(
+            &entity,
+            "check-mcp-updates",
+            "search",
+            "Check MCP updates",
+            "Check MCP servers installed from the registry for newer versions (preview first)",
+            None,
+            false,
+            |this, cx| this.plan_mcp_updates(Vec::new(), cx),
+        ))
+        .child(command_row(
+            &entity,
+            "restore-lock",
+            "restart",
+            "Restore from lock",
+            "Reinstall the skills the lock file records (preview first)",
+            None,
+            false,
+            |this, cx| this.plan_restore(cx),
+        ))
+}
+
+/// A muted group label, lined up with the command icons at 16px.
+fn command_caption(text: &'static str) -> impl IntoElement {
+    let theme = theme();
+    div()
+        .w_full()
+        .h(px(22.))
+        .mt(px(4.))
+        .px(px(SIDEBAR_INSET + 8.))
+        .flex()
+        .items_center()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.muted)
+        .child(text.to_uppercase())
+}
+
+/// One footer command. A list row, not a button: the label is left-aligned
+/// and keeps its full text in a narrow sidebar. Enter and Space run it.
+fn command_row(
+    entity: &Entity<SyncaWindow>,
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    tip: &'static str,
+    shortcut: Option<&'static str>,
+    emphasize: bool,
+    run: impl Fn(&mut SyncaWindow, &mut Context<SyncaWindow>) + 'static,
+) -> impl IntoElement {
+    let theme = theme();
+    let run = Rc::new(run);
+    let click_entity = entity.clone();
+    let click_run = run.clone();
+    let key_entity = entity.clone();
+    let key_run = run;
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .mx(px(SIDEBAR_INSET))
+        .h(px(30.))
+        .pl(px(8.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded_md()
+        .cursor_pointer()
+        .tab_index(0)
+        .text_sm()
+        .text_color(theme.text)
+        .when(emphasize, |row| row.font_weight(FontWeight::SEMIBOLD))
+        .hover(|style| style.bg(theme.hover))
+        .tooltip(command_tip(tip, shortcut))
+        .on_click(move |_, _, cx| {
+            click_entity.update(cx, |this, cx| click_run(this, cx));
+        })
+        .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+            let key = event.keystroke.key.as_str();
+            if event.keystroke.modifiers.modified() || !matches!(key, "enter" | "space") {
+                return;
+            }
+            cx.stop_propagation();
+            key_entity.update(cx, |this, cx| key_run(this, cx));
+        })
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(sync_cell(sidebar_button(
-                    "install",
-                    "download",
-                    "Install…",
-                    "Install a skill, add an MCP server, or search skills.sh",
-                    Some("⌘1 Skill · ⌘2 MCP · ⌘3 Registry"),
-                    cx.listener(|this, _, _, cx| this.open_install(InstallTab::Skill, cx)),
-                )))
-                .child(sync_cell(sidebar_button(
-                    "reload",
-                    "refresh",
-                    "Reload",
-                    "Reload",
-                    None,
-                    cx.listener(|this, _, _, cx| this.reload(cx)),
-                )))
-                .child(sync_cell(sidebar_button(
-                    "sync-all",
-                    "sync",
-                    "Sync all",
-                    "Confirm, then sync every skill and MCP server to the enabled agents",
-                    None,
-                    cx.listener(|this, _, _, cx| this.ask_sync_all(cx)),
-                ))),
+            div().flex_none().child(icon_tinted(
+                glyph,
+                if emphasize { theme.accent } else { theme.muted },
+            )),
         )
         .child(
             div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(sync_cell(sidebar_button(
-                    "check-updates",
-                    "search",
-                    "Check updates",
-                    "Check skills installed from skills.sh for newer versions (preview first)",
-                    None,
-                    cx.listener(|this, _, _, cx| this.plan_updates(Vec::new(), cx)),
-                )))
-                .child(sync_cell(sidebar_button(
-                    "check-mcp-updates",
-                    "search",
-                    "Check MCP updates",
-                    "Check MCP servers installed from the registry for newer versions (preview first)",
-                    None,
-                    cx.listener(|this, _, _, cx| this.plan_mcp_updates(Vec::new(), cx)),
-                )))
-                .child(sync_cell(sidebar_button(
-                    "restore-lock",
-                    "restart",
-                    "Restore from lock",
-                    "Reinstall the skills the lock file records (preview first)",
-                    None,
-                    cx.listener(|this, _, _, cx| this.plan_restore(cx)),
-                ))),
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .whitespace_nowrap()
+                .child(label),
         )
 }
 
-/// One equal share of a footer row.
-fn sync_cell(element: impl IntoElement) -> impl IntoElement {
-    div().flex_1().min_w(px(0.)).child(element)
+/// Title, and a quiet shortcut when the command has one.
+fn command_tip(
+    title: &'static str,
+    shortcut: Option<&'static str>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let title = SharedString::from(title);
+    let shortcut = shortcut.map(SharedString::from);
+    move |window, cx| match &shortcut {
+        Some(shortcut) => Tooltip::with_meta(title.clone(), shortcut.clone())(window, cx),
+        None => Tooltip::text(title.clone())(window, cx),
+    }
 }
 
 /// One field for both sidebar groups. Typing filters titles and keys; Ely's
