@@ -10,6 +10,7 @@ Behaviour changes, check scripts that rely on the old behaviour:
 
 Also:
 
+- **Hooks:** the OpenCode plugin no longer fails with `write EPIPE` when a hook exits without reading its input. Run `synca hooks sync` to rewrite the plugin.
 - **CI:** runs on Ubuntu, plus one Intel macOS job; hosted macOS arm64 runners were often not acquired.
 - **Window:** readable at every width from 384 up. The list drops the Origin, then the Tokens column before it cuts a name; provider rows stack in a narrow pane; plan, install and confirm dialogs fit a small window and wrap long messages.
 

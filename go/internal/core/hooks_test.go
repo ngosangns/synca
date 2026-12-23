@@ -562,7 +562,8 @@ const mod = await import(pathToFileURL(process.argv[1]).href);
 const api = await mod.SyncaHooks({ directory: "/work", client: { app: { log() {} } } });
 let blocked = false;
 try {
-  await api["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "ls" } });
+  // More than a pipe holds: the hook exits without reading it (EPIPE).
+  await api["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "x".repeat(1 << 20) } });
 } catch (err) {
   blocked = true;
 }

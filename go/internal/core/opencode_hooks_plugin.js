@@ -86,6 +86,10 @@ function runOne(hook, extra) {
       }
       done();
     });
+    // A hook that exits without reading its input breaks the pipe. The error
+    // arrives as an event, and unhandled it would take OpenCode down; the exit
+    // status still decides whether the hook blocks.
+    child.stdin.on("error", function () {});
     try {
       child.stdin.end(stdinFor(hook, extra));
     } catch (err) {
