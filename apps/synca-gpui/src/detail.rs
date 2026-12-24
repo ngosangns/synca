@@ -183,9 +183,13 @@ pub(crate) fn page(
                                     selectable(("detail-title", index), entry.title.clone()),
                                 ),
                             )
-                            .child(origin_tag(index, entry))
+                            .child(origin_tag(index, entry, cx))
                             .when(entry.mismatch, |row| {
-                                row.child(Tag::warning().small().child("Out of sync"))
+                                row.child(
+                                    ns_ui::soft_tag(ns_ui::Tone::Warn, cx)
+                                        .small()
+                                        .child("Out of sync"),
+                                )
                             }),
                     )
                     .child(
@@ -292,7 +296,7 @@ pub(crate) fn page(
 }
 
 /// The `remote` / `local` tag near the title, with where the entry came from.
-fn origin_tag(index: usize, entry: &Entry) -> gpui::Stateful<gpui::Div> {
+fn origin_tag(index: usize, entry: &Entry, cx: &App) -> gpui::Stateful<gpui::Div> {
     let hint = match entry.kind {
         Kind::Mcp => engine::mcp_origin_tip(
             entry.origin,
@@ -307,7 +311,7 @@ fn origin_tag(index: usize, entry: &Entry) -> gpui::Stateful<gpui::Div> {
         ),
     };
     let tag = if entry.origin == engine::Origin::Remote {
-        Tag::primary()
+        ns_ui::soft_tag(ns_ui::Tone::Accent, cx)
     } else {
         Tag::secondary()
     };
@@ -483,8 +487,8 @@ fn server_box(index: usize, entry: &Entry, cx: &App) -> Option<GroupBox> {
     let spec = entry.server.as_ref()?;
     let muted = cx.theme().muted_foreground;
     let transport = match spec.transport.as_deref() {
-        Some("http") => Tag::primary().child("HTTP"),
-        Some("sse") => Tag::primary().child("SSE"),
+        Some("http") => ns_ui::soft_tag(ns_ui::Tone::Accent, cx).child("HTTP"),
+        Some("sse") => ns_ui::soft_tag(ns_ui::Tone::Accent, cx).child("SSE"),
         Some("stdio") => Tag::secondary().child("stdio"),
         _ => Tag::secondary().child("unknown"),
     };

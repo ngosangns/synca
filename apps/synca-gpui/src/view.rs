@@ -793,7 +793,7 @@ impl SyncaWindow {
                         let remote = *origin == engine::Origin::Remote;
                         div()
                             .text_color(if remote {
-                                theme.primary
+                                theme.link
                             } else {
                                 theme.muted_foreground
                             })
