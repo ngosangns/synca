@@ -7,6 +7,9 @@
 - **Window:** new Light appearance switch in Settings. The smallest window is 640×480.
 - **Window:** the sidebar footer is a list of commands with their full names instead of a grid of buttons: Install…, Reload and Sync all, then a Maintenance group with Check skill updates, Check MCP updates and Restore from lock.
 - **Window:** the Delete data tooltip and confirmation say that MCP servers synca did not add are kept, as `provider clear` has done since 0.8.0.
+- **Window:** Inter and JetBrains Mono are built in, the theme is the one shared by the desktop apps, and list and file names are the size of the text around them.
+- **Window:** the status bar goes back to the inventory count after a command instead of staying on Working.
+- **Window:** a failed MCP probe is reported once, until it changes or you probe again; the server's row carries a warning icon.
 
 ## 0.8.0
 

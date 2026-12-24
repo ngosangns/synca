@@ -5383,7 +5383,7 @@ dependencies = [
 [[package]]
 name = "ns-ui"
 version = "0.1.0"
-source = "git+https://github.com/ngosangns/ns-gpui?rev=f6a979ca21d6424d3223f2e42a95670bb29f00e4#f6a979ca21d6424d3223f2e42a95670bb29f00e4"
+source = "git+https://github.com/ngosangns/ns-gpui?rev=3602462998563296e9c52b5040142138f5704b94#3602462998563296e9c52b5040142138f5704b94"
 dependencies = [
  "anyhow",
  "ely-gpui-component",

@@ -230,6 +230,7 @@ def flows(window, box, fake):
                                   ("mcp-updates", "mcp-update", {"name": "all"})):
         window.do(command, **fields)
         state = window.wait(name + " plan", lambda s: s.get("plan") and settled(s))
+        check(state["statusBar"] != "Working", name + " leaves the status bar on Working")
         window.shot("plan-%s" % name)
         window.do("key", key="escape")
     after = box.snapshot()

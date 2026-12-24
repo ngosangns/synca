@@ -312,11 +312,7 @@ impl Render for SyncaWindow {
         } else {
             format!("{scope} · {}", self.version)
         };
-        let status = if self.busy {
-            "Working".to_string()
-        } else {
-            self.status.clone()
-        };
+        let status = status_bar_text(self.busy, &self.status).to_string();
         let status = StatusBar::new()
             .left(
                 h_flex()
@@ -769,6 +765,7 @@ impl SyncaWindow {
         let primary = paint && self.selected == Some(index);
         let chosen = paint && self.bulk.contains(&index);
         let (sync, tokens) = cache.counts[index].clone();
+        let broken = self.entries[index].probe_error.clone();
         let theme = cx.theme();
         let mut row = TableRow::new()
             .h(px(SIDEBAR_ROW_H))
@@ -778,15 +775,15 @@ impl SyncaWindow {
             .when(focused && primary, |row| {
                 row.border_1().border_color(theme.list_active_border)
             })
+            .text_sm()
             .child(
-                cell(Some(ICON_W)).child(
-                    Icon::new(if kind == Kind::Skill {
-                        IconName::BookOpen
-                    } else {
-                        IconName::Plug
-                    })
-                    .small(),
-                ),
+                cell(Some(ICON_W)).child(match (kind, broken.is_some()) {
+                    (_, true) => Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .text_color(theme.danger),
+                    (Kind::Skill, _) => Icon::new(IconName::BookOpen).small(),
+                    (Kind::Mcp, _) => Icon::new(IconName::Plug).small(),
+                }),
             )
             .child(cell(None).child(div().truncate().child(cache.titles[index].clone())));
         if columns.origin {
@@ -795,7 +792,6 @@ impl SyncaWindow {
                     |(origin, _)| {
                         let remote = *origin == engine::Origin::Remote;
                         div()
-                            .text_xs()
                             .text_color(if remote {
                                 theme.primary
                             } else {
@@ -810,13 +806,17 @@ impl SyncaWindow {
             .child(cell(Some(COL_DOT_W)).when(cache.mismatch[index], |cell| {
                 cell.child(div().size(px(COL_DOT_W)).rounded_full().bg(theme.warning))
             }))
-            .child(cell(Some(COL_SYNC_W)).text_right().text_xs().child(sync));
+            .child(cell(Some(COL_SYNC_W)).text_right().child(sync));
         if columns.tokens {
-            row = row.child(cell(Some(COL_TOKEN_W)).text_right().text_xs().child(tokens));
+            row = row.child(cell(Some(COL_TOKEN_W)).text_right().child(tokens));
         }
         let hover = theme.list_hover;
         // The tooltip says what the row's cells abbreviate.
         let mut lines = format!("{}\n{}", cache.titles[index], cache.meta[index]);
+        if let Some(error) = &broken {
+            lines.push_str("\nProbe failed: ");
+            lines.push_str(error);
+        }
         if let Some((_, origin)) = &cache.origin[index] {
             lines.push('\n');
             lines.push_str(origin);
@@ -1008,7 +1008,7 @@ fn row_menu(
                 format!("Probe {count} MCPs…")
             },
             IconName::Gauge,
-            Box::new(move |this, cx| this.probe_mcp(probe_keys.clone(), cx)),
+            Box::new(move |this, cx| this.probe_mcp(probe_keys.clone(), true, cx)),
         ));
     }
     let remove_keys = keys.clone();

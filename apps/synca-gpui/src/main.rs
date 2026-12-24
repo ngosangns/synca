@@ -695,6 +695,8 @@ struct SyncaWindow {
     /// The entry generation the auto probe last ran for, so a load probes
     /// its unmeasured MCPs once.
     probed_gen: u64,
+    /// The probe failures already shown, see [`probe_news`].
+    probe_failures: ProbeFailures,
     /// Bumped for every query change so only the latest debounce fires.
     query_job: u64,
     /// The skill tree and default preview for the current selection.
@@ -910,6 +912,7 @@ impl SyncaWindow {
             skill_sort: ListSort::default(),
             mcp_sort: ListSort::default(),
             probed_gen: 0,
+            probe_failures: ProbeFailures::new(),
             query_job: 0,
             skill_files: SkillFilesCache::empty(),
             plan_clean: None,
@@ -1308,13 +1311,15 @@ impl SyncaWindow {
         self.probed_gen = self.entries_gen;
         let keys = auto_probe_keys(&self.entries);
         if !keys.is_empty() {
-            self.probe_mcp(keys, cx);
+            self.probe_mcp(keys, false, cx);
         }
     }
 
     /// Runs `synca mcp probe` for the selected keys in the background, then
     /// reloads so the sidebar picks up the measured tokens.
-    fn probe_mcp(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+    /// A failure found without being asked is shown once: a load that probes
+    /// again stays quiet until the failure changes.
+    fn probe_mcp(&mut self, keys: Vec<String>, asked: bool, cx: &mut Context<Self>) {
         if self.busy || keys.is_empty() {
             return;
         }
@@ -1326,8 +1331,8 @@ impl SyncaWindow {
             }
         };
         self.busy = true;
-        self.status = "Probing MCPs".into();
         cx.notify();
+        let place = format!("{} {}", self.scope_name(), self.dir().unwrap_or_default());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { ns_ui::run_tool("synca", &args) })
@@ -1335,23 +1340,32 @@ impl SyncaWindow {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 let text = result.text();
-                if !result.ok {
-                    this.toast(engine::probe_failure(&text), cx);
-                    return;
-                }
-                match engine::parse_probe(&text) {
+                let rows = if result.ok {
+                    engine::parse_probe(&text)
+                        .map_err(|message| format!("Failed to probe MCPs: {message}"))
+                } else {
+                    Err(engine::probe_failure(&text))
+                };
+                match rows {
                     Ok(rows) => {
-                        // A probe that failed stays on screen.
                         let message = engine::probe_toast(&rows);
-                        if message.contains(" failed") {
-                            this.fail(message, cx);
-                        } else {
-                            this.note(message, cx);
+                        match probe_news(&mut this.probe_failures, &place, &rows, asked) {
+                            // A probe that failed stays on screen.
+                            ProbeNews::Failure => this.fail(message, cx),
+                            ProbeNews::Result => this.note(message, cx),
+                            ProbeNews::Known => {}
                         }
                     }
-                    Err(message) => this.toast(format!("Failed to probe MCPs: {message}"), cx),
+                    Err(message) => {
+                        let id = (place, String::new(), message.clone());
+                        if this.probe_failures.insert(id) || asked {
+                            this.toast(message, cx);
+                        }
+                    }
                 }
-                this.reload(cx);
+                if result.ok {
+                    this.reload(cx);
+                }
             })
             .ok();
         })
@@ -1606,7 +1620,6 @@ impl SyncaWindow {
             return;
         }
         self.busy = true;
-        self.status = "Working".into();
         cx.notify();
         let scope = self.scope_name().to_string();
         let display = format!("synca {}", args.join(" "));
@@ -2076,7 +2089,6 @@ impl SyncaWindow {
             return;
         }
         self.busy = true;
-        self.status = "Working".into();
         cx.notify();
         let scope = self.scope_name().to_string();
         let path = engine::activity_path();
@@ -2551,6 +2563,12 @@ fn apply_now(
     } else {
         format!("{failures} step(s) failed — see Activity")
     }
+}
+
+/// What the status bar says. `summary` describes the last load and is what
+/// shows again when a command ends, so a command must not write into it.
+fn status_bar_text(busy: bool, summary: &str) -> &str {
+    if busy { "Working" } else { summary }
 }
 
 /// Names the feature that set `busy`. Reload says Loading, a plan says Applying,
@@ -3300,6 +3318,49 @@ fn tokens_probed(entry: &Entry) -> bool {
     entry.kind == Kind::Mcp && entry.probed_at.is_some() && entry.probe_error.is_none()
 }
 
+/// Where a probe ran, the server, and why it failed. The server is empty when
+/// the probe command itself failed.
+type ProbeFailures = BTreeSet<(String, String, String)>;
+
+#[derive(Debug, PartialEq)]
+enum ProbeNews {
+    /// Something broke that was not shown yet, or the person asked.
+    Failure,
+    Result,
+    /// Only failures that were already shown.
+    Known,
+}
+
+/// What a finished probe has to tell. A server that answers, or a probe the
+/// person asked for, forgets what was shown about it.
+fn probe_news(
+    shown: &mut ProbeFailures,
+    place: &str,
+    rows: &[engine::McpProbeRow],
+    asked: bool,
+) -> ProbeNews {
+    // The command ran, so what it said when it could not is over.
+    shown.retain(|(at, key, _)| at != place || !key.is_empty());
+    let (mut failed, mut news) = (false, false);
+    for row in rows.iter().filter(|row| !row.skipped) {
+        let id = (place.to_string(), row.key.clone(), row.error.clone());
+        if asked || row.ok {
+            shown.retain(|(at, key, _)| at != place || *key != row.key);
+        }
+        if !row.ok {
+            failed = true;
+            news |= !shown.contains(&id);
+            shown.retain(|(at, key, _)| at != place || *key != row.key);
+            shown.insert(id);
+        }
+    }
+    match (failed, news) {
+        (false, _) => ProbeNews::Result,
+        (true, true) => ProbeNews::Failure,
+        (true, false) => ProbeNews::Known,
+    }
+}
+
 /// The MCP keys a load left without a measured token count: never probed,
 /// config present (a probe of these records a cache entry), and enabled. The
 /// probe cache holds failures too, so the list shrinks to nothing and the
@@ -3758,6 +3819,8 @@ struct SyncaDevState<'a> {
     screen: &'a str,
     selection: Option<SyncaSelection<'a>>,
     busy: bool,
+    status_bar: &'a str,
+    failures: usize,
     registry: serde_json::Value,
     mcp_registry: serde_json::Value,
     providers: serde_json::Value,
@@ -3806,6 +3869,8 @@ fn synca_state_value(state: &SyncaDevState<'_>) -> serde_json::Value {
         "screen": state.screen,
         "selection": selection,
         "busy": state.busy,
+        "statusBar": state.status_bar,
+        "failures": state.failures,
         "registry": state.registry,
         "mcpRegistry": state.mcp_registry,
         "providers": state.providers,
@@ -3824,6 +3889,8 @@ fn synca_state_schema() -> serde_json::Value {
             "entries": {"type": "integer", "minimum": 0},
             "project": {"type": ["string", "null"]},
             "query": {"type": "string"},
+            "statusBar": {"type": "string"},
+            "failures": {"type": "integer", "minimum": 0},
             "registry": {
                 "type": "object",
                 "properties": {
@@ -4459,6 +4526,8 @@ impl ns_ui::DevControl for SyncaWindow {
                     screen: synca_screen(self.panel, self.route, self.onboarding),
                     selection,
                     busy: self.busy,
+                    status_bar: status_bar_text(self.busy, &self.status),
+                    failures: self.failures.len(),
                     registry: registry::state_value(
                         &self.registry,
                         self.onboarding == Some(InstallTab::Registry),
@@ -4871,6 +4940,8 @@ mod dev_contract_tests {
                     source_version: None,
                 }),
                 busy: true,
+                status_bar: "Working",
+                failures: 1,
                 registry: crate::registry::state_value(&RegistryState::new(), true),
                 mcp_registry: crate::mcp_registry::state_value(&McpRegistryState::new(), true),
                 providers: crate::providers::state_value(&ProvidersState::new(), true),
@@ -4925,6 +4996,8 @@ mod dev_contract_tests {
                 screen: "activity",
                 selection: None,
                 busy: false,
+                status_bar: "0 skills · 0 mcp",
+                failures: 0,
                 registry: crate::registry::state_value(&RegistryState::new(), false),
                 mcp_registry: crate::mcp_registry::state_value(&McpRegistryState::new(), false),
                 providers: crate::providers::state_value(&ProvidersState::new(), false),
@@ -4988,6 +5061,51 @@ mod command_row_tests {
             cx.simulate_event(gpui::KeyUpEvent { keystroke });
             assert_eq!(runs.get(), presses + 1, "{key}");
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn the_status_bar_returns_to_the_summary_when_a_command_ends() {
+        assert_eq!(status_bar_text(true, "4 skills · 2 mcp"), "Working");
+        assert_eq!(
+            status_bar_text(false, "4 skills · 2 mcp"),
+            "4 skills · 2 mcp"
+        );
+    }
+
+    fn row(key: &str, ok: bool, error: &str) -> engine::McpProbeRow {
+        engine::McpProbeRow {
+            key: key.into(),
+            ok,
+            skipped: false,
+            error: error.into(),
+            tools: 0,
+            resources: 0,
+            prompts: 0,
+            tokens: 0,
+        }
+    }
+
+    #[test]
+    fn a_probe_failure_returns_only_when_it_changes_or_is_asked_for() {
+        let mut shown = ProbeFailures::new();
+        let broken = [row("web", false, "refused")];
+        let mut probe =
+            |rows: &[engine::McpProbeRow], asked| probe_news(&mut shown, "user ", rows, asked);
+        assert_eq!(probe(&broken, false), ProbeNews::Failure);
+        assert_eq!(probe(&broken, false), ProbeNews::Known);
+        assert_eq!(probe(&broken, true), ProbeNews::Failure);
+        assert_eq!(
+            probe(&[row("web", false, "timeout")], false),
+            ProbeNews::Failure
+        );
+        assert_eq!(probe(&broken, false), ProbeNews::Failure);
+        assert_eq!(probe(&[row("web", true, "")], false), ProbeNews::Result);
+        assert_eq!(probe(&broken, false), ProbeNews::Failure);
     }
 }
 

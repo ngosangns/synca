@@ -584,7 +584,13 @@ fn files(
                             })
                             .small(),
                         )
-                        .child(div().min_w_0().truncate().child(item.label.clone())),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .child(item.label.clone()),
+                        ),
                 )
             })
             .into_any_element()
