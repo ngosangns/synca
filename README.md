@@ -491,6 +491,26 @@ What it does, all through the CLI:
 
 Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`, `synca.light`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 
+## Development builds with Forge
+
+[Forge](https://github.com/0xtlt/forge) wraps Cargo with its own debug code generator and a build cache shared between projects. It is optional and only used for development: releases, CI and installed apps keep using Cargo with LLVM.
+
+```bash
+task dev:build     # debug build of the window
+task dev:run       # run the window from source
+task dev:test      # window tests
+task dev:clean     # delete the target-forge folder
+```
+
+`scripts/dev-cargo.sh` runs `forge` when it is installed and `cargo` otherwise. `task dev:install`, `task uat:window` and `task check` use Cargo.
+
+- Setup: install a Forge release into `~/.forge` with `forge` on `PATH`, and the rustup toolchain it was built for (v0.2.3: `rustup toolchain install 1.100.1`). `forge doctor` checks both.
+- Forge builds go to `target-forge/`, Cargo builds to `target/`. Do not point both at one folder, and delete the one you are not using to save disk.
+- The cache is in `~/.forge/store`. Limit it with `forge store config set --max-size 6G`; clean it with `forge store gc`.
+- Back to Cargo: `SYNCA_NO_FORGE=1`, or plain `cargo`. `forge build --llvm` keeps the cache but compiles with LLVM.
+- Remove Forge: `rm -rf ~/.forge ~/.local/bin/forge`.
+- Do not copy a Forge-built binary over an installed app or CLI.
+
 ## Agent skill
 
 `skills/synca/SKILL.md` is a skill that teaches coding agents to use this CLI instead of hand-editing agent dirs. It ships with `scripts/status.sh` (read-only health summary), `scripts/plan.sh` (read-only dry-run summary) and `scripts/hook-scaffold.sh` (creates a hook script and prints the add/trust commands). Install the skill and its scripts with:
