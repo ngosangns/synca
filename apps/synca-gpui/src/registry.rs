@@ -15,7 +15,6 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use ns_ui::Tone;
 
@@ -685,7 +684,12 @@ fn result_row(
             );
             let mut suffix = Vec::new();
             if skill.official {
-                suffix.push(Tag::primary().small().child("official").into_any_element());
+                suffix.push(
+                    ns_ui::soft_tag(ns_ui::Tone::Accent, cx)
+                        .small()
+                        .child("official")
+                        .into_any_element(),
+                );
             }
             suffix.push(
                 div()
@@ -790,11 +794,11 @@ fn detail_section(
                 .gap_2()
                 .flex_wrap()
                 .child(div().text_lg().font_semibold().child(skill.name.clone()))
-                .children(
-                    skill
-                        .official
-                        .then(|| Tag::primary().small().child("official")),
-                ),
+                .children(skill.official.then(|| {
+                    ns_ui::soft_tag(ns_ui::Tone::Accent, cx)
+                        .small()
+                        .child("official")
+                })),
         )
         .child(div().text_xs().text_color(muted).child(meta.join(" · ")))
         .child(

@@ -20,7 +20,6 @@ use gpui_kit::component::button::{Button, ButtonVariant};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::setting::{SettingGroup, SettingItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use ns_ui::Tone;
 
@@ -398,18 +397,12 @@ fn path_line(info: &ProviderInfo, project: bool, cx: &App) -> gpui::Div {
 }
 
 /// The status chips of a row: stock tags, with the reason as a tooltip.
-fn chips(info: &ProviderInfo) -> gpui::Div {
+fn chips(info: &ProviderInfo, cx: &App) -> gpui::Div {
     h_flex()
         .flex_none()
         .gap_1()
         .children(provider_chips(info).into_iter().map(|mark| {
-            let tag = match mark.tone {
-                Tone::Accent => Tag::primary(),
-                Tone::Ok => Tag::success(),
-                Tone::Warn => Tag::warning(),
-                Tone::Err => Tag::danger(),
-                Tone::Neutral => Tag::secondary(),
-            };
+            let tag = ns_ui::soft_tag(mark.tone, cx);
             let glyph = match mark.icon {
                 Some("sync") => Some(IconName::RefreshCw),
                 Some(_) => Some(IconName::Folder),
@@ -655,7 +648,7 @@ fn provider_toggle_row(
                 );
             }))
     });
-    let marks = info.map(chips);
+    let marks = info.map(|info| chips(info, cx));
     let name = div()
         .flex_1()
         .min_w_0()
