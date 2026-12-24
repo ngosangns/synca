@@ -4,35 +4,33 @@
 //! background task. A sequence number per request keeps a slow answer from
 //! overwriting a newer one.
 
-use std::ops::Range;
 use std::time::Duration;
 
-use ely_gpui_component::buttons::ButtonVariant;
-use ely_gpui_component::feedback::{EmptyState, InlineMessage};
-#[cfg(feature = "devtools")]
-use ely_gpui_component::forms::TextInput;
-use ely_gpui_component::primitives::{IconName, Severity, Tooltip};
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, Styled, div, prelude::*, px,
+    AppContext as _, Context, IntoElement, ParentElement as _, ScrollHandle, ScrollStrategy,
+    Styled as _, UniformListScrollHandle, div, px,
 };
-use ns_ui::{
-    Tone, chip, loading_pane, section_label, skeleton_list, text_field, theme, working_row,
-};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use ns_ui::Tone;
 
-#[cfg(feature = "devtools")]
-use crate::InstallTab;
+use crate::browser;
+use crate::detail;
 use crate::engine::{
     self, AuditRow, AuditStatus, RegistryInfo, RegistryRow, RegistrySkill, RegistryView,
 };
-use crate::{After, Apply, MarkdownCache, SyncaWindow};
+use crate::view::{tipped, working};
+use crate::{After, Apply, SyncaWindow};
+#[cfg(feature = "devtools")]
+use crate::{Field, InstallTab};
 
 /// Quiet period after a keystroke before a search goes to the network.
 const REGISTRY_DEBOUNCE_MS: u64 = 300;
-/// One result row, and the list area that scrolls them.
-pub(crate) const ROW_H: f32 = 42.;
-pub(crate) const LIST_H: f32 = 252.;
-pub(crate) const ROW_OVERSCAN: f32 = 84.;
 /// Height of the file preview, and the longest preview kept.
 const PREVIEW_H: f32 = 260.;
 const PREVIEW_LIMIT: usize = 64 * 1024;
@@ -79,11 +77,10 @@ pub(crate) struct RegistryState {
     pub(crate) info: Load<RegistryInfo>,
     pub(crate) audit: Load<Vec<AuditRow>>,
     pub(crate) open_file: Option<String>,
-    pub(crate) markdown: Option<MarkdownCache>,
     pub(crate) prompt_busy: bool,
     /// Bumped for every query change so only the latest debounce fires.
     pub(crate) query_job: u64,
-    pub(crate) list_scroll: ScrollHandle,
+    pub(crate) list_scroll: UniformListScrollHandle,
     pub(crate) file_scroll: ScrollHandle,
 }
 
@@ -107,10 +104,9 @@ impl RegistryState {
             info: Load::Idle,
             audit: Load::Idle,
             open_file: None,
-            markdown: None,
             prompt_busy: false,
             query_job: 0,
-            list_scroll: ScrollHandle::new(),
+            list_scroll: UniformListScrollHandle::new(),
             file_scroll: ScrollHandle::new(),
         }
     }
@@ -128,7 +124,7 @@ impl RegistryState {
         self.loading_more = false;
         self.summary.clear();
         self.clear_detail();
-        self.list_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn clear_detail(&mut self) {
@@ -149,25 +145,6 @@ impl RegistryState {
             .count()
             >= engine::SEARCH_MIN_CHARS
     }
-}
-
-/// The rows worth building for a viewport `view` tall that is `seen` points
-/// down, padded by `overscan`. An unknown viewport keeps every row.
-pub(crate) fn rows_window(
-    count: usize,
-    row_h: f32,
-    view: f32,
-    seen: f32,
-    overscan: f32,
-) -> Range<usize> {
-    if count == 0 || view <= 0. {
-        return 0..count;
-    }
-    let first = ((seen - overscan) / row_h).floor().clamp(0., count as f32) as usize;
-    let last = ((seen + view + overscan) / row_h)
-        .ceil()
-        .clamp(first as f32, count as f32) as usize;
-    first..last
 }
 
 /// What the list call returns once parsed.
@@ -450,7 +427,7 @@ impl SyncaWindow {
         let args = match engine::registry_use_args(&skill.source, &skill.slug) {
             Ok(args) => args,
             Err(message) => {
-                ns_ui::notify(&self.toaster, Severity::Warning, &message, cx);
+                self.fail(message.clone(), cx);
                 return;
             }
         };
@@ -468,15 +445,10 @@ impl SyncaWindow {
                 match prompt {
                     Ok(prompt) => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt.prompt));
-                        ns_ui::notify(
-                            &this.toaster,
-                            Severity::Success,
-                            "Prompt copied. Paste it into an agent.",
-                            cx,
-                        );
+                        this.note("Prompt copied. Paste it into an agent.", cx);
                     }
                     Err(message) => {
-                        ns_ui::notify(&this.toaster, Severity::Warning, &message, cx);
+                        this.fail(message, cx);
                     }
                 }
                 cx.notify();
@@ -494,7 +466,7 @@ impl SyncaWindow {
         let source = match engine::registry_install_source(skill) {
             Ok(source) => source,
             Err(message) => {
-                ns_ui::notify(&self.toaster, Severity::Warning, &message, cx);
+                self.fail(message.clone(), cx);
                 return;
             }
         };
@@ -508,7 +480,7 @@ impl SyncaWindow {
                     After::Plan(format!("install skill · {source}"), Apply::Registry(source)),
                 );
             }
-            Err(message) => ns_ui::notify(&self.toaster, Severity::Warning, &message, cx),
+            Err(message) => self.fail(message.clone(), cx),
         }
     }
 
@@ -524,12 +496,7 @@ impl SyncaWindow {
         if url.starts_with("https://") {
             ns_ui::open_url(&url);
         } else {
-            ns_ui::notify(
-                &self.toaster,
-                Severity::Warning,
-                "The registry gave a link that is not https.",
-                cx,
-            );
+            self.fail("The registry gave a link that is not https.", cx);
         }
     }
 }
@@ -574,322 +541,191 @@ pub(crate) fn state_value(reg: &RegistryState, open: bool) -> serde_json::Value 
     })
 }
 
-/// Button row, list, and detail of the Registry tab.
+/// Search box, view buttons, results and the picked skill of the Registry tab.
 pub(crate) fn body(
     window: &mut SyncaWindow,
-    mut body: gpui::Div,
+    frame: &mut gpui::Window,
     cx: &mut Context<SyncaWindow>,
 ) -> gpui::Div {
-    body = body
-        .child(text_field("registry-query", &window.registry_input))
-        .child(view_buttons(window.registry.view, cx))
+    const VIEWS: [(&str, &str); 5] = [
+        ("Search", "Search skills.sh by name"),
+        ("Trending", "Most installed in the last day"),
+        ("Hot", "Rising fastest on skills.sh right now"),
+        ("All time", "Most installed of all time"),
+        (
+            "Official",
+            "Skills from their owners' official accounts (needs an API token)",
+        ),
+    ];
+    let current = window.registry.view;
+    let buttons = RegistryView::ALL
+        .into_iter()
+        .zip(VIEWS)
+        .map(|(view, (label, hint))| {
+            (
+                format!("registry-view-{}", view.key()),
+                label,
+                hint,
+                view == current,
+            )
+        })
+        .collect();
+    let mut body = v_flex()
+        .gap_2()
+        .child(Input::new(&window.registry_input))
+        .child(browser::views(buttons, cx, |this, index, cx| {
+            this.registry_set_view(RegistryView::ALL[index], cx)
+        }))
         .children(repo_button(&window.registry, cx))
         .child(list_section(&window.registry, cx));
-    if let Some(detail) = detail_section(window, cx) {
+    if let Some(detail) = detail_section(window, frame, cx) {
         body = body.child(detail);
     }
     body
 }
 
-fn view_buttons(current: RegistryView, cx: &mut Context<SyncaWindow>) -> impl IntoElement {
-    let tips = [
-        "Search skills.sh by name",
-        "Most installed in the last day",
-        "Rising fastest on skills.sh right now",
-        "Most installed of all time",
-        "Skills from their owners' official accounts (needs an API token)",
-    ];
-    let labels = ["Search", "Trending", "Hot", "All time", "Official"];
-    let mut row = div().flex().flex_wrap().gap_1();
-    for (index, view) in RegistryView::ALL.into_iter().enumerate() {
-        row = row.child(crate::tipped_button(
-            format!("registry-view-{}", view.key()),
-            None,
-            labels[index],
-            tips[index],
-            if view == current {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            },
-            false,
-            cx.listener(move |this, _, _, cx| this.registry_set_view(view, cx)),
-        ));
-    }
-    row
-}
-
 /// A typed `owner/repo` can list that repository's skills.
-fn repo_button(reg: &RegistryState, cx: &mut Context<SyncaWindow>) -> Option<gpui::AnyElement> {
+fn repo_button(reg: &RegistryState, cx: &mut Context<SyncaWindow>) -> Option<gpui::Div> {
     let source = reg.query.trim().to_string();
     if !engine::looks_like_repo(&source) {
         return None;
     }
-    let tip = format!("List the skills in {source}");
-    Some(
-        div()
-            .child(crate::tipped_button(
-                "registry-repo",
-                Some("folder"),
-                format!("Skills in {source}"),
-                tip,
-                ButtonVariant::Secondary,
-                false,
-                cx.listener(move |this, _, _, cx| this.registry_open_repo(&source, cx)),
-            ))
-            .into_any_element(),
-    )
-}
-
-fn list_frame(child: impl IntoElement) -> gpui::AnyElement {
-    div()
-        .w_full()
-        .h(px(LIST_H))
-        .overflow_hidden()
-        .child(child)
-        .into_any_element()
+    let hint = format!("List the skills in {source}");
+    Some(h_flex().child(tipped(
+        "registry-repo",
+        Some(IconName::Folder),
+        format!("Skills in {source}"),
+        hint,
+        ButtonVariant::Secondary,
+        false,
+        cx.listener(move |this, _, _, cx| this.registry_open_repo(&source, cx)),
+    )))
 }
 
 fn list_section(reg: &RegistryState, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
     match &reg.status {
-        Load::Loading => list_frame(
-            div()
-                .flex()
-                .flex_col()
-                .child(working_row("registry-wait", "Searching skills.sh…"))
-                .child(skeleton_list("registry-skeleton", 5)),
+        Load::Loading => browser::loading("Searching skills.sh…"),
+        Load::Idle if reg.view == RegistryView::Repo => browser::nothing(
+            IconName::Search,
+            "Pick a repository",
+            "Type owner/repo in the search box.",
         ),
-        Load::Idle if reg.view == RegistryView::Repo => list_frame(
-            EmptyState::new("registry-repo-idle", IconName::Search, "Pick a repository")
-                .body("Type owner/repo in the search box."),
+        Load::Idle if reg.view == RegistryView::Search => browser::nothing(
+            IconName::Search,
+            "Search skills.sh",
+            "Type at least 2 characters, or pick Trending, Hot, or All time.",
         ),
-        Load::Idle if reg.view == RegistryView::Search => list_frame(
-            EmptyState::new("registry-idle", IconName::Search, "Search skills.sh")
-                .body("Type at least 2 characters, or pick Trending, Hot, or All time."),
-        ),
-        Load::Idle => list_frame(loading_pane("registry-idle-wait", "Loading…")),
-        Load::Failed(message) => list_frame(failure_view(message, cx)),
-        Load::Ready(()) if reg.rows.is_empty() => list_frame(
-            EmptyState::new("registry-empty", IconName::Inbox, "No skills found")
-                .body("Try another word or a different list."),
-        ),
-        Load::Ready(()) => rows_view(reg, cx),
-    }
-}
-
-/// The failure message, its hint on the next line, and a way to try again.
-fn failure_view(message: &str, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
-    let theme = theme();
-    let (head, hint) = match message.split_once("\nhint: ") {
-        Some((head, hint)) => (head.to_string(), Some(hint.to_string())),
-        None => (message.to_string(), None),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_2()
-        .child(InlineMessage::new(Severity::Warning, head))
-        .children(hint.map(|hint| {
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(hint))
-        }))
-        .child(crate::tipped_button(
+        Load::Idle => browser::loading("Loading…"),
+        Load::Failed(message) => browser::failure(
             "registry-retry",
-            Some("refresh"),
-            "Try again",
+            message,
             "Ask skills.sh again",
-            ButtonVariant::Secondary,
-            false,
             cx.listener(|this, _, _, cx| {
                 this.registry.list_seq = this.registry.list_seq.wrapping_add(1);
                 this.registry.status = Load::Idle;
                 this.registry_activate(cx);
             }),
-        ))
-        .into_any_element()
+            cx,
+        ),
+        Load::Ready(()) if reg.rows.is_empty() => browser::nothing(
+            IconName::Inbox,
+            "No skills found",
+            "Try another word or a different list.",
+        ),
+        Load::Ready(()) => browser::results(
+            "registry-list",
+            &reg.summary,
+            reg.rows.len(),
+            reg.has_more
+                .then_some((reg.loading_more, "Load the next 200 skills")),
+            &reg.list_scroll,
+            cx,
+            result_row,
+            |this, cx| this.registry_load(true, cx),
+        ),
+    }
 }
 
-fn rows_view(reg: &RegistryState, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
-    let theme = theme();
-    let count = reg.rows.len();
-    let seen = -f32::from(reg.list_scroll.offset().y);
-    let window = rows_window(count, ROW_H, LIST_H, seen.max(0.), ROW_OVERSCAN);
-    let mut list = div().flex().flex_col();
-    if window.start > 0 {
-        list = list.child(div().w_full().h(px(window.start as f32 * ROW_H)));
-    }
-    for index in window.clone() {
-        list = list.child(match &reg.rows[index] {
-            RegistryRow::Owner {
-                name,
-                installs,
-                skills,
-            } => owner_row(index, name, *installs, *skills).into_any_element(),
-            RegistryRow::Skill(at) => {
-                skill_row(index, *at, &reg.skills[*at], reg.selected == Some(*at), cx)
-                    .into_any_element()
-            }
-        });
-    }
-    if window.end < count {
-        list = list.child(div().w_full().h(px((count - window.end) as f32 * ROW_H)));
-    }
-    if reg.has_more {
-        list = list.child(div().w_full().py_2().flex().justify_center().child(
-            crate::tipped_button(
-                "registry-more",
-                Some("download"),
-                if reg.loading_more {
-                    "Loading…"
-                } else {
-                    "Load more"
-                },
-                "Load the next 200 skills",
-                ButtonVariant::Secondary,
-                reg.loading_more,
-                cx.listener(|this, _, _, cx| this.registry_load(true, cx)),
-            ),
-        ));
-    }
-    let handle = reg.list_scroll.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(reg.summary.clone())),
-        )
-        .child(
-            div()
-                .id("registry-list")
-                .w_full()
-                .h(px(LIST_H))
-                .overflow_y_scroll()
-                .track_scroll(&reg.list_scroll)
-                .on_scroll_wheel(move |event, window, cx| {
-                    crate::contain_scroll(&handle, event, window, cx)
-                })
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .child(list),
-        )
-        .into_any_element()
-}
-
-fn owner_row(index: usize, name: &str, installs: u64, skills: usize) -> impl IntoElement {
-    let theme = theme();
-    div()
-        .id(SharedString::from(format!("registry-owner-{index}")))
-        .h(px(ROW_H))
-        .w_full()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .bg(theme.panel)
-        .tooltip(Tooltip::text(format!(
-            "{name}: {skills} official skills, {} installs",
-            engine::format_installs(installs)
-        )))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(SharedString::from(name.to_string())),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(format!(
-                    "{skills} skills · {}",
-                    engine::format_installs(installs)
-                ))),
-        )
-}
-
-fn skill_row(
+fn result_row(
+    window: &mut SyncaWindow,
     row: usize,
-    index: usize,
-    skill: &RegistrySkill,
-    selected: bool,
     cx: &mut Context<SyncaWindow>,
-) -> impl IntoElement {
-    let theme = theme();
-    let place = if skill.source_type == "github" {
-        skill.source.clone()
-    } else {
-        format!("{} · {}", skill.source, skill.source_type)
-    };
-    let tip = format!(
-        "{} · {} installs. Click to see the preview, audits and actions.",
-        skill.id,
-        engine::format_installs(skill.installs)
-    );
-    div()
-        .id(SharedString::from(format!("registry-row-{row}")))
-        .h(px(ROW_H))
-        .w_full()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .cursor_pointer()
-        .when(selected, |item| item.bg(theme.selected))
-        .when(!selected, |item| item.hover(|style| style.bg(theme.hover)))
-        .tooltip(Tooltip::text(tip))
-        .on_click(cx.listener(move |this, _, _, cx| this.registry_select(index, cx)))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .text_color(theme.text)
-                        .child(SharedString::from(skill.name.clone())),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(SharedString::from(place)),
-                ),
-        )
-        .children(skill.official.then(|| chip("official", Tone::Accent)))
-        .child(
-            div()
-                .flex_none()
-                .w(px(44.))
-                .flex()
-                .justify_end()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(engine::format_installs(skill.installs))),
-        )
+) -> gpui::AnyElement {
+    let reg = &window.registry;
+    match reg.rows.get(row) {
+        Some(RegistryRow::Owner {
+            name,
+            installs,
+            skills,
+        }) => {
+            let installs = engine::format_installs(*installs);
+            browser::row(
+                ("registry-owner", row),
+                false,
+                name.clone(),
+                format!("{skills} skills · {installs}"),
+                format!("{name}: {skills} official skills, {installs} installs"),
+                Vec::new(),
+                |_, _, _| {},
+                cx,
+            )
+            .into_any_element()
+        }
+        Some(&RegistryRow::Skill(at)) => {
+            let skill = &reg.skills[at];
+            let place = if skill.source_type == "github" {
+                skill.source.clone()
+            } else {
+                format!("{} · {}", skill.source, skill.source_type)
+            };
+            let installs = engine::format_installs(skill.installs);
+            let hint = format!(
+                "{} · {installs} installs. Click to see the preview, audits and actions.",
+                skill.id
+            );
+            let mut suffix = Vec::new();
+            if skill.official {
+                suffix.push(Tag::primary().small().child("official").into_any_element());
+            }
+            suffix.push(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(installs)
+                    .into_any_element(),
+            );
+            browser::row(
+                ("registry-row", row),
+                reg.selected == Some(at),
+                skill.name.clone(),
+                place,
+                hint,
+                suffix,
+                cx.listener(move |this, _, _, cx| this.registry_select(at, cx)),
+                cx,
+            )
+            .into_any_element()
+        }
+        None => div().into_any_element(),
+    }
 }
 
-fn audit_severity(status: AuditStatus) -> Severity {
+fn audit_tone(status: AuditStatus) -> Tone {
     match status {
-        AuditStatus::Pass => Severity::Success,
-        AuditStatus::Warn => Severity::Warning,
-        AuditStatus::Fail => Severity::Danger,
-        AuditStatus::Unknown => Severity::Info,
+        AuditStatus::Pass => Tone::Ok,
+        AuditStatus::Warn => Tone::Warn,
+        AuditStatus::Fail => Tone::Err,
+        AuditStatus::Unknown => Tone::Neutral,
+    }
+}
+
+fn audit_alert(id: usize, status: AuditStatus, text: String) -> Alert {
+    let id = ("registry-audit", id);
+    match audit_tone(status) {
+        Tone::Ok => Alert::success(id, text),
+        Tone::Warn => Alert::warning(id, text),
+        Tone::Err => Alert::error(id, text),
+        Tone::Accent | Tone::Neutral => Alert::info(id, text),
     }
 }
 
@@ -907,9 +743,12 @@ pub(crate) fn clip_preview(text: &str) -> String {
 
 fn detail_section(
     window: &mut SyncaWindow,
+    frame: &mut gpui::Window,
     cx: &mut Context<SyncaWindow>,
 ) -> Option<gpui::AnyElement> {
-    let theme = theme();
+    let viewport = f32::from(frame.viewport_size().width);
+    let muted = cx.theme().muted_foreground;
+    let width = ((viewport - 32.).min(640.) - 48.).max(240.);
     let scope_project = window.scope == engine::Scope::Project;
     let reg = &mut window.registry;
     let skill = reg.selected_skill()?.clone();
@@ -940,53 +779,40 @@ fn detail_section(
     } else {
         "Copy a prompt with this SKILL.md to paste into an agent".to_string()
     };
-    let mut panel = div()
+    let mut panel = v_flex()
         .w_full()
-        .flex()
-        .flex_col()
         .gap_2()
         .pt_2()
         .border_t_1()
-        .border_color(theme.border)
+        .border_color(cx.theme().border)
         .child(
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .gap_2()
                 .flex_wrap()
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .text_lg()
-                        .text_color(theme.text)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(SharedString::from(skill.name.clone())),
-                )
-                .children(skill.official.then(|| chip("official", Tone::Accent))),
+                .child(div().text_lg().font_semibold().child(skill.name.clone()))
+                .children(
+                    skill
+                        .official
+                        .then(|| Tag::primary().small().child("official")),
+                ),
         )
+        .child(div().text_xs().text_color(muted).child(meta.join(" · ")))
         .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(meta.join(" · "))),
-        )
-        .child(
-            div()
-                .flex()
+            h_flex()
                 .flex_wrap()
                 .gap_2()
-                .child(crate::tipped_button(
+                .child(tipped(
                     "registry-install",
-                    Some("download"),
+                    Some(IconName::Download),
                     "Install…",
                     install_tip,
                     ButtonVariant::Primary,
                     !installable,
                     cx.listener(|this, _, _, cx| this.registry_install(cx)),
                 ))
-                .child(crate::tipped_button(
+                .child(tipped(
                     "registry-prompt",
-                    Some("copy"),
+                    Some(IconName::Copy),
                     if reg.prompt_busy {
                         "Copying…"
                     } else {
@@ -997,9 +823,9 @@ fn detail_section(
                     well_known || reg.prompt_busy,
                     cx.listener(|this, _, _, cx| this.registry_copy_prompt(cx)),
                 ))
-                .child(crate::tipped_button(
+                .child(tipped(
                     "registry-repo-skills",
-                    Some("folder"),
+                    Some(IconName::Folder),
                     "More from this repo",
                     format!("List every skill in {}", skill.source),
                     ButtonVariant::Secondary,
@@ -1009,9 +835,9 @@ fn detail_section(
                         cx.listener(move |this, _, _, cx| this.registry_open_repo(&source, cx))
                     },
                 ))
-                .child(crate::tipped_button(
+                .child(tipped(
                     "registry-open",
-                    Some("globe"),
+                    Some(IconName::Globe),
                     "Open on skills.sh",
                     skill.url.clone(),
                     ButtonVariant::Secondary,
@@ -1020,20 +846,18 @@ fn detail_section(
                 )),
         );
 
-    panel = panel.child(section_label("Audits"));
+    panel = panel.child(div().text_sm().font_semibold().child("Audits"));
     panel = panel.child(match &reg.audit {
-        Load::Idle | Load::Loading => div()
-            .child(working_row("registry-audit-wait", "Reading audits…"))
-            .into_any_element(),
+        Load::Idle | Load::Loading => working("Reading audits…").into_any_element(),
         Load::Failed(message) => {
-            InlineMessage::new(Severity::Warning, message.clone()).into_any_element()
+            Alert::warning("registry-audit-failed", message.clone()).into_any_element()
         }
         Load::Ready(rows) if rows.is_empty() => {
-            InlineMessage::new(Severity::Info, "No audits for this skill yet.").into_any_element()
+            Alert::info("registry-audit-none", "No audits for this skill yet.").into_any_element()
         }
         Load::Ready(rows) => {
-            let mut list = div().flex().flex_col().gap_2();
-            for row in rows {
+            let mut list = v_flex().gap_2();
+            for (index, row) in rows.iter().enumerate() {
                 let mut notes = Vec::new();
                 if let Some(risk) = &row.risk_level {
                     notes.push(format!("Risk {risk}"));
@@ -1044,23 +868,19 @@ fn detail_section(
                 if let Some(day) = row.audited_at.get(..10) {
                     notes.push(format!("Audited {day}"));
                 }
+                let text = format!("{}: {}. {}", row.provider, row.status.label(), row.summary)
+                    .trim_end_matches(". ")
+                    .to_string();
                 list = list.child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_flex()
                         .gap_1()
-                        .child(InlineMessage::new(
-                            audit_severity(row.status),
-                            format!("{}: {}. {}", row.provider, row.status.label(), row.summary)
-                                .trim_end_matches(". ")
-                                .to_string(),
-                        ))
+                        .child(audit_alert(index, row.status, text))
                         .children((!notes.is_empty()).then(|| {
                             div()
                                 .pl_4()
                                 .text_xs()
-                                .text_color(theme.muted)
-                                .child(SharedString::from(notes.join(" · ")))
+                                .text_color(muted)
+                                .child(notes.join(" · "))
                         })),
                 );
             }
@@ -1068,20 +888,20 @@ fn detail_section(
         }
     });
 
-    panel = panel.child(section_label("Files"));
+    panel = panel.child(div().text_sm().font_semibold().child("Files"));
     match &reg.info {
         Load::Idle | Load::Loading => {
-            panel = panel.child(working_row("registry-info-wait", "Reading the snapshot…"));
+            panel = panel.child(working("Reading the snapshot…"));
         }
         Load::Failed(message) => {
-            panel = panel.child(InlineMessage::new(
-                Severity::Info,
+            panel = panel.child(Alert::info(
+                "registry-no-preview",
                 format!("No preview: {message}"),
             ));
         }
         Load::Ready(info) if info.files.is_empty() => {
-            panel = panel.child(InlineMessage::new(
-                Severity::Info,
+            panel = panel.child(Alert::info(
+                "registry-no-files",
                 "The registry has no files for this skill.",
             ));
         }
@@ -1092,51 +912,35 @@ fn detail_section(
                 .or_else(|| info.skill_md().map(|file| file.path.clone()))
                 .or_else(|| info.files.first().map(|file| file.path.clone()))
                 .unwrap_or_default();
-            let mut files = div().flex().flex_col();
+            let mut files = v_flex();
             for (index, file) in info.files.iter().take(FILES_SHOWN).enumerate() {
                 let path = file.path.clone();
-                let on = path == open;
+                let size = format!("{} B", file.size);
                 files = files.child(
-                    div()
-                        .id(SharedString::from(format!("registry-file-{index}")))
-                        .h(px(28.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_xs()
-                        .when(on, |item| item.bg(theme.selected))
-                        .when(!on, |item| item.hover(|style| style.bg(theme.hover)))
-                        .tooltip(Tooltip::text(format!("Preview {}", file.path)))
+                    ListItem::new(("registry-file", index))
+                        .selected(path == open)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.registry.open_file = Some(path.clone());
                             this.registry.file_scroll = ScrollHandle::new();
                             cx.notify();
                         }))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .child(SharedString::from(file.path.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.muted)
-                                .child(SharedString::from(format!("{} B", file.size))),
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .child(div().flex_1().min_w_0().truncate().child(file.path.clone()))
+                                .child(div().flex_none().text_color(muted).child(size)),
                         ),
                 );
             }
             if info.files.len() > FILES_SHOWN {
-                files = files.child(div().px_2().text_xs().text_color(theme.muted).child(
-                    SharedString::from(format!(
-                        "and {} more files",
-                        info.files.len() - FILES_SHOWN
-                    )),
-                ));
+                files = files.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("and {} more files", info.files.len() - FILES_SHOWN)),
+                );
             }
             panel = panel.child(files);
             let content = info
@@ -1147,23 +951,15 @@ fn detail_section(
             match content {
                 Some(text) => {
                     let clipped = clip_preview(text);
-                    let handle = reg.file_scroll.clone();
-                    panel = panel.child(
-                        div()
-                            .id("registry-preview")
-                            .w_full()
-                            .h(px(PREVIEW_H))
-                            .overflow_y_scroll()
-                            .track_scroll(&reg.file_scroll)
-                            .on_scroll_wheel(move |event, window, cx| {
-                                crate::contain_scroll(&handle, event, window, cx)
-                            })
-                            .child(crate::file_body(&open, &clipped, &mut reg.markdown, cx)),
-                    );
+                    panel = panel.child(v_flex().h(px(PREVIEW_H)).child(detail::nested_scroll(
+                        "registry-preview",
+                        &reg.file_scroll,
+                        detail::file_body(&open, &clipped, width),
+                    )));
                 }
                 None => {
-                    panel = panel.child(InlineMessage::new(
-                        Severity::Info,
+                    panel = panel.child(Alert::info(
+                        "registry-no-contents",
                         "This file has no preview in the registry.",
                     ));
                 }
@@ -1183,9 +979,7 @@ pub(crate) fn dev_open(
 ) {
     window.onboarding = Some(InstallTab::Registry);
     if let Some(query) = query {
-        window.registry.query = query.to_string();
-        let input: gpui::Entity<TextInput> = window.registry_input.clone();
-        input.update(cx, |input, cx| input.set_text(query.to_string(), cx));
+        window.set_field(Field::Registry, query, cx);
     }
     match (view, query) {
         (Some(view), _) => {
@@ -1204,17 +998,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_window_builds_the_viewport_plus_overscan() {
-        assert_eq!(rows_window(0, 42., 252., 0., 84.), 0..0);
-        assert_eq!(rows_window(100, 42., 0., 900., 84.), 0..100);
-        assert_eq!(rows_window(100, 42., 252., 0., 84.), 0..8);
-        assert_eq!(rows_window(100, 42., 252., 4200., 84.), 98..100);
-        assert!(rows_window(100, 42., 252., 400_000., 84.).is_empty());
-        let middle = rows_window(100, 42., 252., 840., 84.);
-        assert!(middle.start <= 840 / 42 && middle.end >= (840 + 252) / 42);
-    }
-
-    #[test]
     fn preview_cuts_on_a_char_boundary() {
         let mut text = "a".repeat(PREVIEW_LIMIT - 1);
         text.push('ó');
@@ -1227,10 +1010,10 @@ mod tests {
 
     #[test]
     fn audit_status_maps_to_theme_severity() {
-        assert_eq!(audit_severity(AuditStatus::Pass), Severity::Success);
-        assert_eq!(audit_severity(AuditStatus::Warn), Severity::Warning);
-        assert_eq!(audit_severity(AuditStatus::Fail), Severity::Danger);
-        assert_eq!(audit_severity(AuditStatus::Unknown), Severity::Info);
+        assert!(audit_tone(AuditStatus::Pass) == Tone::Ok);
+        assert!(audit_tone(AuditStatus::Warn) == Tone::Warn);
+        assert!(audit_tone(AuditStatus::Fail) == Tone::Err);
+        assert!(audit_tone(AuditStatus::Unknown) == Tone::Neutral);
     }
 
     #[test]

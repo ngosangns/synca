@@ -230,6 +230,7 @@ def flows(window, box, fake):
                                   ("mcp-updates", "mcp-update", {"name": "all"})):
         window.do(command, **fields)
         state = window.wait(name + " plan", lambda s: s.get("plan") and settled(s))
+        check(state["statusBar"] != "Working", name + " leaves the status bar on Working")
         window.shot("plan-%s" % name)
         window.do("key", key="escape")
     after = box.snapshot()
@@ -251,6 +252,30 @@ def flows(window, box, fake):
     window.do("panel", name="activity")
     window.shot("activity")
     window.do("panel", name="closed")
+
+    # A real click, a hovered tooltip and the wheel, sent to this window only.
+    window.do("resize", width=900, height=640)
+    time.sleep(0.3)
+    window.wait("an idle window", settled)
+    window.shot("failure-strip")
+    # Close the probe failure; the rail only reaches this spot once it is gone.
+    window.do("pointer", kind="click", x=868, y=26)
+    time.sleep(0.3)
+    rail = {"x": 880, "y": 60}
+    window.do("pointer", **rail)
+    time.sleep(1.2)
+    window.shot("tooltip")
+    window.do("pointer", kind="click", **rail)
+    window.wait("the click", lambda s: s["screen"] == "settings")
+    window.do("pointer", kind="wheel", x=600, y=400, dy=-600)
+    time.sleep(0.3)
+    window.shot("settings-wheeled")
+    window.do("pointer", kind="click", **rail)
+    window.wait("the second click", lambda s: s["screen"] != "settings")
+    window.do("theme", light=True)
+    window.shot("light-detail")
+    window.do("theme", light=False)
+    window.do("resize", width=1280, height=820)
 
     window.do("scope", name="workspace")
     window.wait("workspace", lambda s: s["scope"] == "workspace" and settled(s))
