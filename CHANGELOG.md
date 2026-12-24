@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Window:** the sidebar footer is a list of commands with their full names instead of a grid of buttons: Install…, Reload and Sync all, then a Maintenance group with Check skill updates, Check MCP updates and Restore from lock.
+- **Window:** the Delete data tooltip and confirmation say that MCP servers synca did not add are kept, as `provider clear` has done since 0.8.0.
+
 ## 0.8.0
 
 Behaviour changes, check scripts that rely on the old behaviour:

@@ -21,6 +21,10 @@ ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "933ceaec4c6208359
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.8", features = ["test-support"] }
+ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "cd365e92ea0c4467c439b8253963461ba0f6d155", features = ["test-support"] }
+
 [workspace]
 resolver = "3"
 
