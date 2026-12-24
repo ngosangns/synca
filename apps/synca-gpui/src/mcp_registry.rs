@@ -6,22 +6,22 @@
 
 use std::time::Duration;
 
-use ely_gpui_component::buttons::ButtonVariant;
-use ely_gpui_component::feedback::{EmptyState, InlineMessage};
-#[cfg(feature = "devtools")]
-use ely_gpui_component::forms::TextInput;
-use ely_gpui_component::primitives::{IconName, Severity, Tooltip};
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, Styled, div, prelude::*, px,
+    AppContext as _, Context, IntoElement, ParentElement as _, ScrollStrategy, Styled as _,
+    UniformListScrollHandle, div, prelude::FluentBuilder as _,
 };
-use ns_ui::{
-    Tone, chip, loading_pane, section_label, skeleton_list, text_field, theme, working_row,
-};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
+use crate::browser;
 use crate::engine;
-use crate::registry::{LIST_H, Load, ROW_H, ROW_OVERSCAN, rows_window, run_parsed};
-use crate::{SyncaWindow, contain_scroll, tipped_button};
+use crate::registry::{Load, run_parsed};
+use crate::view::{tipped, working};
+use crate::{Field, SyncaWindow};
 
 /// Quiet period after a keystroke before a search goes to the network.
 const MCP_DEBOUNCE_MS: u64 = 300;
@@ -60,7 +60,7 @@ pub(crate) struct McpRegistryState {
     pub(crate) info: Load<engine::McpRegistryInfo>,
     /// Bumped for every query change so only the latest debounce fires.
     pub(crate) query_job: u64,
-    pub(crate) list_scroll: ScrollHandle,
+    pub(crate) list_scroll: UniformListScrollHandle,
 }
 
 impl McpRegistryState {
@@ -78,7 +78,7 @@ impl McpRegistryState {
             detail_seq: 0,
             info: Load::Idle,
             query_job: 0,
-            list_scroll: ScrollHandle::new(),
+            list_scroll: UniformListScrollHandle::new(),
         }
     }
 
@@ -92,7 +92,7 @@ impl McpRegistryState {
         self.loading_more = false;
         self.summary.clear();
         self.clear_detail();
-        self.list_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn clear_detail(&mut self) {
@@ -303,12 +303,8 @@ impl SyncaWindow {
                 "pypi" => format!("uvx {}", package.identifier),
                 "oci" => format!("docker run -i --rm {}", package.identifier),
                 other => {
-                    ns_ui::notify(
-                        &self.toaster,
-                        Severity::Warning,
-                        &format!(
-                            "Package type \"{other}\" has no local runner; fill the command yourself."
-                        ),
+                    self.fail(
+                        format!("Package type \"{other}\" has no local runner; fill the command yourself."),
                         cx,
                     );
                     package.identifier.clone()
@@ -342,21 +338,15 @@ impl SyncaWindow {
                     .join("\n")
             })
             .unwrap_or_default();
-        Self::set_mcp_field(&mut self.mcp_name, &self.name_input, Some(&key), cx);
-        Self::set_mcp_field(
-            &mut self.mcp_command,
-            &self.command_input,
-            Some(&command),
-            cx,
-        );
-        Self::set_mcp_field(&mut self.mcp_url, &self.url_input, Some(&url), cx);
-        Self::set_mcp_field(&mut self.mcp_env, &self.mcp_env_input, Some(&env), cx);
-        Self::set_mcp_field(
-            &mut self.mcp_headers,
-            &self.mcp_headers_input,
-            Some(&headers),
-            cx,
-        );
+        for (field, value) in [
+            (Field::Name, &key),
+            (Field::Command, &command),
+            (Field::Url, &url),
+            (Field::Env, &env),
+            (Field::Headers, &headers),
+        ] {
+            self.set_field(field, value, cx);
+        }
         self.mcp_transport = transport.clone();
         self.mcp_transport_kind = match transport.as_str() {
             "http" => crate::McpTransportKind::Http,
@@ -381,12 +371,7 @@ impl SyncaWindow {
         if url.starts_with("https://") {
             ns_ui::open_url(&url);
         } else {
-            ns_ui::notify(
-                &self.toaster,
-                Severity::Warning,
-                "The registry gave a link that is not https.",
-                cx,
-            );
+            self.fail("The registry gave a link that is not https.", cx);
         }
     }
 }
@@ -434,25 +419,14 @@ pub(crate) fn state_value(reg: &McpRegistryState, open: bool) -> serde_json::Val
     })
 }
 
-/// Button row, list, and detail of the MCP Registry tab.
+/// Search box, view buttons, results and the picked server of the MCP
+/// Registry tab.
 pub(crate) fn body(
     window: &mut SyncaWindow,
-    mut body: gpui::Div,
+    _frame: &mut gpui::Window,
     cx: &mut Context<SyncaWindow>,
 ) -> gpui::Div {
-    body = body
-        .child(text_field("mcp-registry-query", &window.mcp_registry_input))
-        .child(view_buttons(window.mcp_registry.view, cx))
-        .child(list_section(&window.mcp_registry, cx));
-    if let Some(detail) = detail_section(window, cx) {
-        body = body.child(detail);
-    }
-    body
-}
-
-fn view_buttons(current: McpRegistryView, cx: &mut Context<SyncaWindow>) -> impl IntoElement {
-    let mut row = div().flex().flex_wrap().gap_1();
-    for (view, label, tip) in [
+    const VIEWS: [(McpRegistryView, &str, &str); 2] = [
         (
             McpRegistryView::Search,
             "Search",
@@ -463,250 +437,140 @@ fn view_buttons(current: McpRegistryView, cx: &mut Context<SyncaWindow>) -> impl
             "Browse",
             "The registry's newest servers",
         ),
-    ] {
-        row = row.child(tipped_button(
-            format!("mcp-registry-view-{}", view.key()),
-            None,
-            label,
-            tip,
-            if view == current {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            },
-            false,
-            cx.listener(move |this, _, _, cx| this.mcp_registry_set_view(view, cx)),
-        ));
+    ];
+    let current = window.mcp_registry.view;
+    let buttons = VIEWS
+        .iter()
+        .map(|(view, label, hint)| {
+            (
+                format!("mcp-registry-view-{}", view.key()),
+                *label,
+                *hint,
+                *view == current,
+            )
+        })
+        .collect();
+    let mut body = v_flex()
+        .gap_2()
+        .child(Input::new(&window.mcp_registry_input))
+        .child(browser::views(buttons, cx, |this, index, cx| {
+            this.mcp_registry_set_view(VIEWS[index].0, cx)
+        }))
+        .child(list_section(&window.mcp_registry, cx));
+    if let Some(detail) = detail_section(window, cx) {
+        body = body.child(detail);
     }
-    row
-}
-
-fn list_frame(child: impl IntoElement) -> gpui::AnyElement {
-    div()
-        .w_full()
-        .h(px(LIST_H))
-        .overflow_hidden()
-        .child(child)
-        .into_any_element()
+    body
 }
 
 fn list_section(reg: &McpRegistryState, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
     match &reg.status {
-        Load::Loading => list_frame(
-            div()
-                .flex()
-                .flex_col()
-                .child(working_row(
-                    "mcp-registry-wait",
-                    "Searching the MCP registry…",
-                ))
-                .child(skeleton_list("mcp-registry-skeleton", 5)),
+        Load::Loading => browser::loading("Searching the MCP registry…"),
+        Load::Idle if reg.view == McpRegistryView::Search => browser::nothing(
+            IconName::Search,
+            "Search MCP servers",
+            "Type a name, or switch to Browse for the newest servers.",
         ),
-        Load::Idle if reg.view == McpRegistryView::Search => list_frame(
-            EmptyState::new("mcp-registry-idle", IconName::Search, "Search MCP servers")
-                .body("Type a name, or switch to Browse for the newest servers."),
-        ),
-        Load::Idle => list_frame(loading_pane("mcp-registry-idle-wait", "Loading…")),
-        Load::Failed(message) => list_frame(failure_view(message, cx)),
-        Load::Ready(()) if reg.servers.is_empty() => list_frame(
-            EmptyState::new("mcp-registry-empty", IconName::Inbox, "No servers found")
-                .body("Try another word, or switch to Browse."),
-        ),
-        Load::Ready(()) => rows_view(reg, cx),
-    }
-}
-
-/// The failure message, its hint on the next line, and a way to try again.
-fn failure_view(message: &str, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
-    let theme = theme();
-    let (head, hint) = match message.split_once("\nhint: ") {
-        Some((head, hint)) => (head.to_string(), Some(hint.to_string())),
-        None => (message.to_string(), None),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_2()
-        .child(InlineMessage::new(Severity::Warning, head))
-        .children(hint.map(|hint| {
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(hint))
-        }))
-        .child(tipped_button(
+        Load::Idle => browser::loading("Loading…"),
+        Load::Failed(message) => browser::failure(
             "mcp-registry-retry",
-            Some("refresh"),
-            "Try again",
+            message,
             "Ask the MCP registry again",
-            ButtonVariant::Secondary,
-            false,
             cx.listener(|this, _, _, cx| {
                 this.mcp_registry.list_seq = this.mcp_registry.list_seq.wrapping_add(1);
                 this.mcp_registry.status = Load::Idle;
                 this.mcp_registry_activate(cx);
             }),
-        ))
-        .into_any_element()
-}
-
-fn rows_view(reg: &McpRegistryState, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
-    let theme = theme();
-    let count = reg.servers.len();
-    let seen = -f32::from(reg.list_scroll.offset().y);
-    let window = rows_window(count, ROW_H, LIST_H, seen.max(0.), ROW_OVERSCAN);
-    let mut list = div().flex().flex_col();
-    if window.start > 0 {
-        list = list.child(div().w_full().h(px(window.start as f32 * ROW_H)));
+            cx,
+        ),
+        Load::Ready(()) if reg.servers.is_empty() => browser::nothing(
+            IconName::Inbox,
+            "No servers found",
+            "Try another word, or switch to Browse.",
+        ),
+        Load::Ready(()) => browser::results(
+            "mcp-registry-list",
+            &reg.summary,
+            reg.servers.len(),
+            reg.next_cursor
+                .is_some()
+                .then_some((reg.loading_more, "Load the next page from the registry")),
+            &reg.list_scroll,
+            cx,
+            server_row,
+            |this, cx| this.mcp_registry_load(true, cx),
+        ),
     }
-    for index in window.clone() {
-        let server = &reg.servers[index];
-        list = list.child(server_row(index, server, reg.selected == Some(index), cx));
-    }
-    if window.end < count {
-        list = list.child(div().w_full().h(px((count - window.end) as f32 * ROW_H)));
-    }
-    if reg.next_cursor.is_some() {
-        list = list.child(
-            div()
-                .w_full()
-                .py_2()
-                .flex()
-                .justify_center()
-                .child(tipped_button(
-                    "mcp-registry-more",
-                    Some("download"),
-                    if reg.loading_more {
-                        "Loading…"
-                    } else {
-                        "Load more"
-                    },
-                    "Load the next page from the registry",
-                    ButtonVariant::Secondary,
-                    reg.loading_more,
-                    cx.listener(|this, _, _, cx| this.mcp_registry_load(true, cx)),
-                )),
-        );
-    }
-    let handle = reg.list_scroll.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(reg.summary.clone())),
-        )
-        .child(
-            div()
-                .id("mcp-registry-list")
-                .w_full()
-                .h(px(LIST_H))
-                .overflow_y_scroll()
-                .track_scroll(&reg.list_scroll)
-                .on_scroll_wheel(move |event, window, cx| {
-                    contain_scroll(&handle, event, window, cx)
-                })
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .child(list),
-        )
-        .into_any_element()
 }
 
 fn server_row(
+    window: &mut SyncaWindow,
     index: usize,
-    server: &engine::McpRegistryServer,
-    selected: bool,
     cx: &mut Context<SyncaWindow>,
-) -> impl IntoElement {
-    let theme = theme();
-    let tip = format!(
-        "{} · {}. Click to see packages, remotes and actions.",
-        server.name,
-        if server.version.is_empty() {
-            "unknown version".to_string()
-        } else {
-            format!("v{}", server.version)
-        },
+) -> gpui::AnyElement {
+    let reg = &window.mcp_registry;
+    let Some(server) = reg.servers.get(index) else {
+        return div().into_any_element();
+    };
+    let version = if server.version.is_empty() {
+        "unknown version".to_string()
+    } else {
+        format!("v{}", server.version)
+    };
+    let hint = format!(
+        "{} · {version}. Click to see packages, remotes and actions.",
+        server.name
     );
-    div()
-        .id(SharedString::from(format!("mcp-registry-row-{index}")))
-        .h(px(ROW_H))
-        .w_full()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .cursor_pointer()
-        .when(selected, |item| item.bg(theme.selected))
-        .when(!selected, |item| item.hover(|style| style.bg(theme.hover)))
-        .tooltip(Tooltip::text(tip))
-        .on_click(cx.listener(move |this, _, _, cx| this.mcp_registry_select(index, cx)))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .text_color(theme.text)
-                        .child(SharedString::from(if server.title.is_empty() {
-                            server.name.clone()
-                        } else {
-                            server.title.clone()
-                        })),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(SharedString::from(server.name.clone())),
-                ),
-        )
-        .when(!server.version.is_empty(), |row| {
-            row.child(chip(
-                SharedString::from(format!("v{}", server.version)),
-                Tone::Neutral,
-            ))
-        })
+    let title = if server.title.is_empty() {
+        server.name.clone()
+    } else {
+        server.title.clone()
+    };
+    let mut suffix = Vec::new();
+    if !server.version.is_empty() {
+        suffix.push(Tag::secondary().small().child(version).into_any_element());
+    }
+    browser::row(
+        ("mcp-registry-row", index),
+        reg.selected == Some(index),
+        title,
+        server.name.clone(),
+        hint,
+        suffix,
+        cx.listener(move |this, _, _, cx| this.mcp_registry_select(index, cx)),
+        cx,
+    )
+    .into_any_element()
 }
 
 fn detail_section(
     window: &mut SyncaWindow,
     cx: &mut Context<SyncaWindow>,
 ) -> Option<gpui::AnyElement> {
-    let theme = theme();
+    let muted = cx.theme().muted_foreground;
+    let edge = cx.theme().border;
+    let section = move || {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(edge)
+    };
     let info = match &window.mcp_registry.info {
         Load::Ready(info) => info.clone(),
         Load::Loading => {
             return Some(
-                div()
-                    .w_full()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(working_row("mcp-registry-info-wait", "Reading the server…"))
+                section()
+                    .child(working("Reading the server…"))
                     .into_any_element(),
             );
         }
         Load::Failed(message) => {
             return Some(
-                div()
-                    .w_full()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(InlineMessage::new(
-                        Severity::Info,
+                section()
+                    .child(Alert::info(
+                        "mcp-registry-no-detail",
                         format!("No server detail: {message}"),
                     ))
                     .into_any_element(),
@@ -728,49 +592,24 @@ fn detail_section(
     } else {
         "Fill the MCP form from this server, then preview the plan".to_string()
     };
-    let mut panel = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .pt_2()
-        .border_t_1()
-        .border_color(theme.border)
-        .child(
-            div().flex().items_center().gap_2().flex_wrap().child(
-                div()
-                    .min_w(px(0.))
-                    .text_lg()
-                    .text_color(theme.text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(if info.title.is_empty() {
-                        info.name.clone()
-                    } else {
-                        info.title.clone()
-                    })),
-            ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(SharedString::from(meta.join(" · "))),
-        )
+    let title = if info.title.is_empty() {
+        info.name.clone()
+    } else {
+        info.title.clone()
+    };
+    let mut panel = section()
+        .child(div().text_lg().font_semibold().child(title))
+        .child(div().text_xs().text_color(muted).child(meta.join(" · ")))
         .when(!info.description.is_empty(), |panel| {
-            panel.child(
-                div()
-                    .text_sm()
-                    .child(SharedString::from(info.description.clone())),
-            )
+            panel.child(div().text_sm().child(info.description.clone()))
         })
         .child(
-            div()
-                .flex()
+            h_flex()
                 .flex_wrap()
                 .gap_2()
-                .child(tipped_button(
+                .child(tipped(
                     "mcp-registry-install",
-                    Some("download"),
+                    Some(IconName::Download),
                     "Install…",
                     install_tip,
                     ButtonVariant::Primary,
@@ -778,9 +617,9 @@ fn detail_section(
                     cx.listener(|this, _, _, cx| this.mcp_registry_install(cx)),
                 ))
                 .children((!info.website.is_empty()).then(|| {
-                    tipped_button(
+                    tipped(
                         "mcp-registry-open",
-                        Some("globe"),
+                        Some(IconName::Globe),
                         "Open website",
                         info.website.clone(),
                         ButtonVariant::Secondary,
@@ -789,43 +628,49 @@ fn detail_section(
                     )
                 })),
         );
+    let lines = |title: &'static str, lines: Vec<String>| {
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().font_semibold().child(title))
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| div().text_xs().text_color(muted).child(line)),
+            )
+    };
     if !info.packages.is_empty() {
-        let mut packages = div().flex().flex_col().gap_1();
-        for package in &info.packages {
-            let mut line = format!("{} {}", package.registry_type, package.identifier);
-            if !package.version.is_empty() {
-                line.push_str(&format!(" @ {}", package.version));
-            }
-            if !package.env_keys.is_empty() {
-                line.push_str(&format!(" · env: {}", package.env_keys.join(", ")));
-            }
-            packages = packages.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child(SharedString::from(line)),
-            );
-        }
-        panel = panel.child(section_label("Packages")).child(packages);
+        let packages = info
+            .packages
+            .iter()
+            .map(|package| {
+                let mut line = format!("{} {}", package.registry_type, package.identifier);
+                if !package.version.is_empty() {
+                    line.push_str(&format!(" @ {}", package.version));
+                }
+                if !package.env_keys.is_empty() {
+                    line.push_str(&format!(" · env: {}", package.env_keys.join(", ")));
+                }
+                line
+            })
+            .collect();
+        panel = panel.child(lines("Packages", packages));
     }
     if !info.remotes.is_empty() {
-        let mut remotes = div().flex().flex_col().gap_1();
-        for remote in &info.remotes {
-            let mut line = format!("{} {}", remote.remote_type, remote.url);
-            if !remote.header_names.is_empty() {
-                line.push_str(&format!(" · headers: {}", remote.header_names.join(", ")));
-            }
-            if !remote.variables.is_empty() {
-                line.push_str(&format!(" · variables: {}", remote.variables.join(", ")));
-            }
-            remotes = remotes.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child(SharedString::from(line)),
-            );
-        }
-        panel = panel.child(section_label("Remotes")).child(remotes);
+        let remotes = info
+            .remotes
+            .iter()
+            .map(|remote| {
+                let mut line = format!("{} {}", remote.remote_type, remote.url);
+                if !remote.header_names.is_empty() {
+                    line.push_str(&format!(" · headers: {}", remote.header_names.join(", ")));
+                }
+                if !remote.variables.is_empty() {
+                    line.push_str(&format!(" · variables: {}", remote.variables.join(", ")));
+                }
+                line
+            })
+            .collect();
+        panel = panel.child(lines("Remotes", remotes));
     }
     Some(panel.into_any_element())
 }
@@ -842,9 +687,7 @@ pub(crate) fn dev_open(
 ) {
     window.onboarding = Some(crate::InstallTab::McpRegistry);
     if let Some(query) = query {
-        window.mcp_registry.query = query.to_string();
-        let input: gpui::Entity<TextInput> = window.mcp_registry_input.clone();
-        input.update(cx, |input, cx| input.set_text(query.to_string(), cx));
+        window.set_field(crate::Field::McpRegistry, query, cx);
     }
     match (view, query) {
         (Some(view), _) => {

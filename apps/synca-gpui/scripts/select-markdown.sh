@@ -2,7 +2,7 @@
 # Drags across a skill's markdown and checks the highlight spans more than one line.
 #
 # Uses the in-process `drag` command (window points, no OS cursor). The selection
-# color is the Synca palette's selected ink, #0d3a36. A pass needs that color on
+# color is the theme's teal selection over the dark background. A pass needs that color on
 # two text rows with a gap of ordinary pixels between them.
 #
 # Needs `ns-dev` on PATH (or NS_DEV) and a Synca Dev app from `scripts/install-dev.sh synca`
@@ -83,7 +83,7 @@ for _ in range(height):
 
 
 def ink(r, g, b):
-    return r < 40 and 30 <= g <= 90 and 25 <= b <= 85 and g > r + 15
+    return r < 45 and 50 <= g <= 105 and 50 <= b <= 105 and g > r + 30
 
 
 hits = []

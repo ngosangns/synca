@@ -316,7 +316,7 @@ fn perf_bench_large() {
     let selected = bench("selected_entry_clone", || {
         selected_detail_strings(&entries[0])
     });
-    let nodes = bench("tree_nodes", || tree_nodes(&items));
+    let nodes = bench("tree_nodes", || tree_nodes(&items, &[]));
     let file = bench("chosen_file", || chosen_file("/bench/skill", "", &items));
     let folders = bench("open_folders_twice", || {
         (

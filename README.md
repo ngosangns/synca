@@ -10,7 +10,7 @@ The full hooks reference is in [`docs/hooks.md`](docs/hooks.md).
 
 ## Screenshots
 
-The window, driven by the CLI (`synca-gpui`, dark theme).
+The window, driven by the CLI (`synca-gpui`, dark appearance; Settings has a light one).
 
 ![Library and a skill detail in the main window](docs/screenshots/synca-main-1440.png)
 
@@ -24,9 +24,9 @@ The Install dialog, Skill tab: pick a local folder, remote Git source, skills.sh
 
 The MCP server tab of the same dialog: name the server, choose a local process, HTTP, SSE or a JSON config, then preview the normalized config.
 
-<img src="docs/screenshots/synca-mobile-390.png" alt="A skill detail in a 390 pt wide window" width="320">
+<img src="docs/screenshots/synca-narrow-640.png" alt="A skill detail in the smallest window, 640 by 480" width="480">
 
-A skill detail in a narrow (390 pt) window: the list and the detail become separate screens (the back arrow returns to the list), and the Install dialog fills the window.
+A skill detail in the smallest window (640×480): the list and the detail become separate screens (the back arrow returns to the list).
 
 ## Install
 
@@ -471,7 +471,7 @@ node bots/run-bot.mjs --report             # past runs
 
 ## Window
 
-The window is the `synca-gpui` crate in `apps/synca-gpui`. It has its own Cargo workspace and links the shared chrome crate `ns-ui` from the `ns-gpui` repo. It shells out to `~/.local/bin/synca` (or `synca` on `PATH`), so install the CLI first.
+The window is the `synca-gpui` crate in `apps/synca-gpui`. It has its own Cargo workspace, draws with [GPUI Kit](https://github.com/longbridge/gpui-kit) and takes its theme and dev socket from the shared crate `ns-ui` in the `ns-gpui` repo. It shells out to `~/.local/bin/synca` (or `synca` on `PATH`), so install the CLI first.
 
 ```bash
 task dev:install      # builds apps/synca-gpui and installs ~/Applications/Synca Dev.app
@@ -486,9 +486,10 @@ What it does, all through the CLI:
 - Skill detail with a file tree and Markdown preview; Sync this, Remove. Remove deletes the canonical copy and every agent link. Unlink and purge stay on the CLI.
 - One **Install…** button opens one dialog with two tabs: **Skill** (local folder, remote Git source, skills.sh, JSON) and **MCP server** (local process, HTTP, SSE, JSON). Each tab keeps what you typed when you switch; ⌘1 and ⌘2 switch tabs, Left and Right move between them when the tab row has focus, and Escape closes the dialog.
 - Sync runs a `--dry-run` first and shows the plan; conflicts can be skipped or resolved per entry.
-- Activity panel (command log) and Settings panel: turn agents on or off, delete the skills and MCP servers synca added to one agent (`provider clear`), check for updates.
+- Activity panel (command log) and Settings panel: turn agents on or off, delete the skills and MCP servers synca added to one agent (`provider clear`), check for updates, switch to the light appearance.
+- A failure message stays above the page until you close it; other messages fade.
 
-Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
+Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`, `synca.light`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 
 ## Agent skill
 

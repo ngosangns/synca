@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Window:** drawn with stock GPUI Kit 1.1.0 parts on gpui 0.3.0, in a neutral palette with a teal accent. Ely widgets and the hand-written markdown view are gone.
+- **Window:** a failure message stays above the page until you close it, instead of a toast that goes away.
+- **Window:** new Light appearance switch in Settings. The smallest window is 640×480.
 - **Window:** the sidebar footer is a list of commands with their full names instead of a grid of buttons: Install…, Reload and Sync all, then a Maintenance group with Check skill updates, Check MCP updates and Restore from lock.
 - **Window:** the Delete data tooltip and confirmation say that MCP servers synca did not add are kept, as `provider clear` has done since 0.8.0.
 

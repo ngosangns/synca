@@ -3,40 +3,36 @@
 
 #[cfg(test)]
 mod bench;
+mod browser;
+mod detail;
 mod engine;
-mod markdown_view;
 mod mcp_registry;
+mod panes;
 #[cfg(feature = "devtools")]
 mod perf;
 mod providers;
 mod registry;
+mod view;
 
 use engine::{Conflict, Policy, Scope, Target, format_tokens};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::rc::Rc;
 use std::time::Duration;
 
-use ely_gpui_component::buttons::{Button, ButtonVariant, IconButton};
-use ely_gpui_component::feedback::{EmptyState, InlineMessage, ToastViewport, Toaster};
-use ely_gpui_component::forms::{Input, InputEvent, TextInput};
-use ely_gpui_component::lists::{Tree, TreeNode};
-use ely_gpui_component::menus::{ContextMenu, Menu as ElyMenu, MenuItem as ElyMenuItem};
-use ely_gpui_component::overlays::Popover;
-use ely_gpui_component::primitives::{IconName, Severity, Tooltip};
-use ely_gpui_component::theme::{ActiveTheme, ControlSize};
-use ely_gpui_component::typography::SelectableText;
+#[cfg(feature = "devtools")]
+use gpui::px;
 use gpui::{
-    App, Context, ElementId, Entity, FocusHandle, FontWeight, IntoElement, KeyBinding, Menu,
-    MenuItem, MouseButton, Point, Render, ScrollHandle, SharedString, Subscription, Window, div,
-    prelude::*, px, rems,
+    App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, Menu, MenuItem, ScrollHandle,
+    SharedString, Subscription, Window,
 };
+#[cfg(test)]
+use gpui::{IntoElement, ParentElement as _, Render, Styled as _, div};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState};
+use gpui_kit::component::tree::{TreeItem as Node, TreeState};
 use ns_ui::{
-    Ask, IconTone, SIDEBAR_INSET, SIDEBAR_ROW_H, SIDEBAR_SECTION_H, SidebarKey, SidebarResize,
-    Tone, button, chip, chrome_busy_resizable, field, icon, icon_button, icon_tinted, loading_pane,
-    quiet_button, quiet_button_md, section_label, segmented, sidebar_empty, sidebar_keys,
-    sidebar_reveal, sidebar_row, sidebar_scroll_tracked, sidebar_step, skeleton_list, tab_strip,
-    tab_strip_equal, text_field, theme, working_row,
+    SIDEBAR_INSET, SIDEBAR_ROW_H, SIDEBAR_SECTION_H, SidebarKey, sidebar_reveal, sidebar_step,
 };
 use serde::Deserialize;
 
@@ -79,6 +75,7 @@ enum InstallTab {
 }
 
 impl InstallTab {
+    #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     fn key(self) -> &'static str {
         match self {
             InstallTab::Skill => "skill",
@@ -89,6 +86,7 @@ impl InstallTab {
     }
 
     /// Unknown keys fall back to the Skill tab.
+    #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     fn from_key(key: &str) -> Self {
         match key {
             "mcp" => InstallTab::Mcp,
@@ -117,6 +115,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "devtools"), allow(dead_code))]
 enum Route {
     List,
     Plan,
@@ -169,20 +168,28 @@ enum Pending {
     ClearActivity,
 }
 
-/// Where a row menu was asked for. `number` is one `menu_seq` step, so the
-/// same row can be asked twice and still open.
-struct RowMenu {
-    row: usize,
-    number: u64,
-    at: Point<gpui::Pixels>,
+/// The confirmation a destructive action waits on.
+#[derive(Clone)]
+struct Ask {
+    title: String,
+    message: String,
+    confirm: String,
 }
 
-/// The menu a detail agent chip asked for, keyed by the entry and the agent.
-struct AgentMenu {
-    key: String,
-    agent: String,
-    number: u64,
-    at: Point<gpui::Pixels>,
+/// A text field a command or a picker fills from outside the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Source,
+    Name,
+    Command,
+    Url,
+    Env,
+    Headers,
+    Config,
+    Query,
+    Registry,
+    McpRegistry,
+    Providers,
 }
 
 enum Apply {
@@ -272,13 +279,6 @@ struct PlanView {
     apply: Apply,
 }
 
-/// The markdown entity for the open file plus the key it was built from.
-struct MarkdownCache {
-    path: String,
-    body: String,
-    view: Entity<markdown_view::MarkdownView>,
-}
-
 /// Quiet period after a keystroke before the sidebar refilters.
 const QUERY_DEBOUNCE_MS: u64 = 130;
 
@@ -292,6 +292,8 @@ const ROW_OVERSCAN: f32 = 96.;
 /// Column header under a section that has rows. An empty section skips it.
 const TABLE_HEAD_H: f32 = 22.;
 /// Fixed metric columns so the header and every row share one grid.
+/// The row icon column.
+const ICON_W: f32 = 24.;
 const COL_ORIGIN_W: f32 = 40.;
 const COL_DOT_W: f32 = 8.;
 const COL_SYNC_W: f32 = 36.;
@@ -728,18 +730,29 @@ struct SyncaWindow {
     /// held, then up.
     #[cfg(feature = "devtools")]
     dev_drag: Option<(f32, f32, f32, f32)>,
+    /// A pointer move, click or wheel a dev command asked for.
+    #[cfg(feature = "devtools")]
+    dev_pointer: Option<(Pointer, f32, f32)>,
     plan: Option<PlanView>,
     file_preview: String,
     file_path: String,
     /// Native scroll of the file preview inside the fixed FILES section.
     file_scroll: ScrollHandle,
-    /// Native scroll of the workspace menu and the file tree. Each chains to
-    /// its parent scroller once it is at the end.
-    workspace_scroll: ScrollHandle,
-    tree_scroll: ScrollHandle,
-    /// The open file's markdown view, keyed by path and body so unrelated
-    /// renders keep the selection.
-    markdown: Option<MarkdownCache>,
+    /// Kit's file tree of the selected skill.
+    tree: Entity<TreeState>,
+    _tree_sub: Subscription,
+    detail_scroll: ScrollHandle,
+    /// Failures stay on screen until closed; successes become notifications.
+    failures: Vec<SharedString>,
+    notes: Vec<SharedString>,
+    /// Field texts waiting for a window to be written into their input.
+    writes: Vec<(Field, String)>,
+    dialogs_shown: Vec<view::Dialog>,
+    /// The Install tab drawn last, to notice a switch.
+    tab_shown: Option<InstallTab>,
+    /// The list and detail split.
+    split: Entity<ResizableState>,
+    _split_sub: Subscription,
     source: String,
     skill_source_kind: SkillSourceKind,
     mcp_name: String,
@@ -751,35 +764,24 @@ struct SyncaWindow {
     mcp_env: String,
     mcp_headers: String,
     mcp_enabled: bool,
-    /// Ely owns the caret, selection, and undo history of every field; the
+    /// Kit owns the caret, selection and undo history of every field; the
     /// subscriptions mirror each value into the plain strings the CLI reads.
-    source_input: Entity<TextInput>,
-    name_input: Entity<TextInput>,
-    command_input: Entity<TextInput>,
-    mcp_env_input: Entity<TextInput>,
-    mcp_headers_input: Entity<TextInput>,
+    source_input: Entity<InputState>,
+    name_input: Entity<InputState>,
+    command_input: Entity<InputState>,
+    url_input: Entity<InputState>,
+    mcp_env_input: Entity<TextareaState>,
+    mcp_headers_input: Entity<TextareaState>,
     mcp_config: String,
-    mcp_config_input: Entity<TextInput>,
-    _mcp_config_sub: Subscription,
+    mcp_config_input: Entity<TextareaState>,
     /// Shared filter for the Skills and MCP lists in the sidebar.
     query: String,
-    query_input: Entity<TextInput>,
-    _source_sub: Subscription,
-    _name_sub: Subscription,
-    _command_sub: Subscription,
-    _url_sub: Subscription,
-    url_input: Entity<TextInput>,
-    _mcp_env_sub: Subscription,
-    _mcp_headers_sub: Subscription,
-    _query_sub: Subscription,
+    query_input: Entity<InputState>,
+    _field_subs: Vec<Subscription>,
     ask: Option<Ask>,
     pending: Option<Pending>,
-    /// The row menu a right click or a dev command asked for.
-    row_menu: Option<RowMenu>,
-    menu_seq: u64,
-    /// The agent menu a detail chip asked for.
-    agent_menu: Option<AgentMenu>,
-    toaster: Entity<Toaster>,
+    /// Light appearance instead of dark; saved in defaults.
+    light: bool,
     version: String,
     update_text: String,
     update_url: String,
@@ -791,16 +793,13 @@ struct SyncaWindow {
     list_scroll: ScrollHandle,
     /// The Registry tab of the Install dialog.
     registry: registry::RegistryState,
-    registry_input: Entity<TextInput>,
-    _registry_sub: Subscription,
+    registry_input: Entity<InputState>,
     /// The MCP Registry tab of the Install dialog.
     mcp_registry: mcp_registry::McpRegistryState,
-    mcp_registry_input: Entity<TextInput>,
-    _mcp_registry_sub: Subscription,
+    mcp_registry_input: Entity<InputState>,
     /// Settings → Providers.
     providers: providers::ProvidersState,
-    providers_input: Entity<TextInput>,
-    _providers_sub: Subscription,
+    providers_input: Entity<InputState>,
     /// Sidebar width the drag edge changes, persisted in defaults.
     sidebar_width: f32,
     /// Bumped for every width change so only the latest save fires.
@@ -810,159 +809,100 @@ struct SyncaWindow {
 impl SyncaWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (projects, active_project) = engine::projects();
-        let source_input = cx.new(|cx| TextInput::new(window, cx).placeholder("/path/to/skill"));
-        let name_input = cx.new(|cx| TextInput::new(window, cx).placeholder("server name"));
-        let command_input = cx.new(|cx| TextInput::new(window, cx).placeholder("command"));
-        let url_input = cx.new(|cx| TextInput::new(window, cx).placeholder("https://…"));
-        let mcp_env_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multi_line(3, 12)
-                .placeholder("API_KEY=…\nLOG_LEVEL=debug")
-        });
-        let mcp_headers_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multi_line(3, 12)
-                .placeholder("Authorization=Bearer …\nX-Api-Key=…")
-        });
-        let mcp_config_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multi_line(5, 12)
-                .placeholder(r#"{"name":"server","transport":"http","url":"https://..."}"#)
-        });
-        let query_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Search skills and MCP"));
-        let mirror = |input: &Entity<TextInput>, slot: fn(&mut Self) -> &mut String| {
-            let input = input.clone();
-            move |this: &mut Self,
-                  _: &Entity<TextInput>,
-                  event: &InputEvent,
-                  _: &mut Window,
-                  cx: &mut Context<Self>| {
-                if matches!(event, InputEvent::Changed) {
-                    *slot(this) = input.read(cx).text().to_string();
-                    cx.notify();
-                }
-            }
+        let line = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
-        let _source_sub = cx.subscribe_in(
-            &source_input,
+        let area = |placeholder: &'static str,
+                    rows: usize,
+                    window: &mut Window,
+                    cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(rows, 12)
+                    .placeholder(placeholder)
+            })
+        };
+        let source_input = line("/path/to/skill", window, cx);
+        let name_input = line("server name", window, cx);
+        let command_input = line("command", window, cx);
+        let url_input = line("https://…", window, cx);
+        let mcp_env_input = area("API_KEY=…\nLOG_LEVEL=debug", 3, window, cx);
+        let mcp_headers_input = area("Authorization=Bearer …\nX-Api-Key=…", 3, window, cx);
+        let mcp_config_input = area(
+            r#"{"name":"server","transport":"http","url":"https://..."}"#,
+            5,
             window,
-            mirror(&source_input, |this| &mut this.source),
+            cx,
         );
-        let _name_sub = cx.subscribe_in(
-            &name_input,
-            window,
-            mirror(&name_input, |this| &mut this.mcp_name),
-        );
-        let _command_sub = cx.subscribe_in(
-            &command_input,
-            window,
-            mirror(&command_input, |this| &mut this.mcp_command),
-        );
-        let _url_sub = cx.subscribe_in(
-            &url_input,
-            window,
-            mirror(&url_input, |this| &mut this.mcp_url),
-        );
-        let _mcp_env_sub = cx.subscribe_in(
-            &mcp_env_input,
-            window,
-            mirror(&mcp_env_input, |this| &mut this.mcp_env),
-        );
-        let _mcp_headers_sub = cx.subscribe_in(
-            &mcp_headers_input,
-            window,
-            mirror(&mcp_headers_input, |this| &mut this.mcp_headers),
-        );
-        let _mcp_config_sub = cx.subscribe_in(
-            &mcp_config_input,
-            window,
-            mirror(&mcp_config_input, |this| &mut this.mcp_config),
-        );
-        // Typing refilters after a short quiet period, so a repaint in between
-        // reuses the cache built for the previous query; Enter applies at once.
-        let _query_sub = cx.subscribe_in(
-            &query_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Changed => {
-                    let text = this.query_input.read(cx).text().to_string();
-                    if text != this.query {
-                        this.query = text;
-                        this.schedule_refilter(cx);
+        let query_input = line("Search skills and MCP", window, cx);
+        let registry_input = line("Search skills.sh, or type owner/repo", window, cx);
+        let mcp_registry_input = line("Search the Official MCP Registry", window, cx);
+        let providers_input = line("Filter providers by name or id", window, cx);
+
+        let mut _field_subs = Vec::new();
+        for (field, input) in [
+            (Field::Source, &source_input),
+            (Field::Name, &name_input),
+            (Field::Command, &command_input),
+            (Field::Url, &url_input),
+            (Field::Query, &query_input),
+            (Field::Registry, &registry_input),
+            (Field::McpRegistry, &mcp_registry_input),
+            (Field::Providers, &providers_input),
+        ] {
+            _field_subs.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, state, event: &InputEvent, _, cx| {
+                    let text = || state.read(cx).value().to_string();
+                    match event {
+                        InputEvent::Change => {
+                            let text = text();
+                            this.field_typed(field, text, cx);
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            let text = text();
+                            this.field_submitted(field, text, cx);
+                        }
+                        _ => {}
                     }
-                    cx.notify();
-                }
-                InputEvent::Submit => {
-                    this.query = this.query_input.read(cx).text().to_string();
-                    this.refresh_inventory();
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        let registry_input = cx.new(|cx| {
-            TextInput::new(window, cx).placeholder("Search skills.sh, or type owner/repo")
+                },
+            ));
+        }
+        for (field, input) in [
+            (Field::Env, &mcp_env_input),
+            (Field::Headers, &mcp_headers_input),
+            (Field::Config, &mcp_config_input),
+        ] {
+            _field_subs.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = state.read(cx).value().to_string();
+                        this.field_typed(field, text, cx);
+                    }
+                },
+            ));
+        }
+        let tree = cx.new(|cx| TreeState::new(cx));
+        let _tree_sub = cx.observe(&tree, |this, tree, cx| {
+            let Some(path) = tree
+                .read(cx)
+                .selected_item()
+                .filter(|item| !item.is_folder())
+                .map(|item| item.id.to_string())
+            else {
+                return;
+            };
+            if path != this.file_path {
+                this.file_preview = read_preview(&path);
+                this.file_path = path;
+                this.file_scroll = ScrollHandle::new();
+                cx.notify();
+            }
         });
-        let _registry_sub = cx.subscribe_in(
-            &registry_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Changed => {
-                    let text = this.registry_input.read(cx).text().to_string();
-                    if text != this.registry.query {
-                        this.registry.query = text;
-                        this.registry_query_changed(cx);
-                    }
-                    cx.notify();
-                }
-                InputEvent::Submit => {
-                    this.registry.query = this.registry_input.read(cx).text().to_string();
-                    let typed = this.registry.query.trim().to_string();
-                    if engine::looks_like_repo(&typed) {
-                        this.registry_open_repo(&typed, cx);
-                    } else {
-                        this.registry_search_now(cx);
-                    }
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        let providers_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Filter providers by name or id"));
-        let mcp_registry_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Search the Official MCP Registry"));
-        let _mcp_registry_sub = cx.subscribe_in(
-            &mcp_registry_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Changed => {
-                    let text = this.mcp_registry_input.read(cx).text().to_string();
-                    if text != this.mcp_registry.query {
-                        this.mcp_registry.query = text;
-                        this.mcp_registry_query_changed(cx);
-                    }
-                    cx.notify();
-                }
-                InputEvent::Submit => {
-                    this.mcp_registry.query = this.mcp_registry_input.read(cx).text().to_string();
-                    this.mcp_registry_search_now(cx);
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        let _providers_sub = cx.subscribe_in(
-            &providers_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Changed) {
-                    let text = this.providers_input.read(cx).text().to_string();
-                    this.providers_set_query(text, cx);
-                }
-            },
-        );
+        let (split, _split_sub) = Self::new_split(cx);
         let mut window_state = Self {
             entries: Vec::new(),
             entries_gen: 0,
@@ -992,13 +932,22 @@ impl SyncaWindow {
             dev_key: None,
             #[cfg(feature = "devtools")]
             dev_drag: None,
+            #[cfg(feature = "devtools")]
+            dev_pointer: None,
             plan: None,
             file_preview: String::new(),
             file_path: String::new(),
             file_scroll: ScrollHandle::new(),
-            workspace_scroll: ScrollHandle::new(),
-            tree_scroll: ScrollHandle::new(),
-            markdown: None,
+            tree,
+            _tree_sub,
+            detail_scroll: ns_ui::body_scroll(),
+            failures: Vec::new(),
+            notes: Vec::new(),
+            writes: Vec::new(),
+            dialogs_shown: Vec::new(),
+            tab_shown: None,
+            split,
+            _split_sub,
             source: String::new(),
             skill_source_kind: SkillSourceKind::Local,
             mcp_name: String::new(),
@@ -1017,22 +966,12 @@ impl SyncaWindow {
             mcp_headers_input,
             mcp_config: String::new(),
             mcp_config_input,
-            _mcp_config_sub,
-            _mcp_env_sub,
-            _mcp_headers_sub,
             query: String::new(),
             query_input,
-            _source_sub,
-            _name_sub,
-            _command_sub,
-            _url_sub,
-            _query_sub,
+            _field_subs,
             ask: None,
+            light: engine::read_flag("synca.light"),
             pending: None,
-            row_menu: None,
-            menu_seq: 0,
-            agent_menu: None,
-            toaster: cx.new(|_| Toaster::default()),
             version: String::new(),
             update_text: String::new(),
             update_url: String::new(),
@@ -1043,16 +982,15 @@ impl SyncaWindow {
             list_scroll: ScrollHandle::new(),
             registry: registry::RegistryState::new(),
             registry_input,
-            _registry_sub,
             mcp_registry: mcp_registry::McpRegistryState::new(),
             mcp_registry_input,
-            _mcp_registry_sub,
             providers: providers::ProvidersState::new(),
             providers_input,
-            _providers_sub,
             sidebar_width: engine::sidebar_width(),
             sidebar_job: 0,
         };
+        ns_ui::set_light(window_state.light);
+        ns_ui::apply_kit_theme(window_state.light, cx);
         window_state.reload(cx);
         window_state.load_activity();
         window_state.install_menus(cx);
@@ -1104,19 +1042,207 @@ impl SyncaWindow {
         }
     }
 
-    /// Shows one message. A failure reads as a warning, anything else as success.
+    /// Shows one message. A text that reads as a failure stays on screen.
     fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text: String = text.into();
-        let severity = if text.starts_with("Failed")
+        if text.starts_with("Failed")
             || text.contains("error")
             || text.contains("Enter ")
             || text.contains("Choose ")
         {
-            Severity::Warning
+            self.fail(text, cx);
         } else {
-            Severity::Success
+            self.note(text, cx);
+        }
+    }
+
+    /// Keeps a failure on screen until it is closed.
+    fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.failures.retain(|shown| *shown != text);
+        self.failures.push(text);
+        if self.failures.len() > 5 {
+            self.failures.remove(0);
+        }
+        cx.notify();
+    }
+
+    fn note(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notes.push(text.into());
+        cx.notify();
+    }
+
+    fn new_split(cx: &mut Context<Self>) -> (Entity<ResizableState>, Subscription) {
+        let split = cx.new(|_| ResizableState::default());
+        let sub = cx.subscribe(&split, |this, split, _: &ResizablePanelEvent, cx| {
+            let Some(width) = split.read(cx).sizes().first().map(|size| f32::from(*size)) else {
+                return;
+            };
+            if (this.sidebar_width - width).abs() < 0.5 {
+                return;
+            }
+            this.sidebar_width = width;
+            this.schedule_sidebar_save(cx);
+            cx.notify();
+        });
+        (split, sub)
+    }
+
+    /// The person typed in a field.
+    fn field_typed(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
+        match field {
+            Field::Query => {
+                if text != self.query {
+                    self.query = text;
+                    self.schedule_refilter(cx);
+                }
+            }
+            Field::Registry => {
+                if text != self.registry.query {
+                    self.registry.query = text;
+                    self.registry_query_changed(cx);
+                }
+            }
+            Field::McpRegistry => {
+                if text != self.mcp_registry.query {
+                    self.mcp_registry.query = text;
+                    self.mcp_registry_query_changed(cx);
+                }
+            }
+            Field::Providers => self.providers_set_query(text, cx),
+            field => *self.slot(field) = text,
+        }
+        cx.notify();
+    }
+
+    /// Enter in a single-line field.
+    fn field_submitted(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
+        match field {
+            Field::Query => {
+                self.query = text;
+                self.refresh_inventory();
+            }
+            Field::Registry => {
+                self.registry.query = text;
+                let typed = self.registry.query.trim().to_string();
+                if engine::looks_like_repo(&typed) {
+                    self.registry_open_repo(&typed, cx);
+                } else {
+                    self.registry_search_now(cx);
+                }
+            }
+            Field::McpRegistry => {
+                self.mcp_registry.query = text;
+                self.mcp_registry_search_now(cx);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn slot(&mut self, field: Field) -> &mut String {
+        match field {
+            Field::Source => &mut self.source,
+            Field::Name => &mut self.mcp_name,
+            Field::Command => &mut self.mcp_command,
+            Field::Url => &mut self.mcp_url,
+            Field::Env => &mut self.mcp_env,
+            Field::Headers => &mut self.mcp_headers,
+            Field::Config => &mut self.mcp_config,
+            Field::Query => &mut self.query,
+            Field::Registry => &mut self.registry.query,
+            Field::McpRegistry => &mut self.mcp_registry.query,
+            Field::Providers => &mut self.providers.query,
+        }
+    }
+
+    /// Fills a field: the value now, the input on the next frame, which has
+    /// the window.
+    fn set_field(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
+        if field == Field::Providers {
+            self.providers_set_query(text.to_string(), cx);
+        } else {
+            *self.slot(field) = text.to_string();
+        }
+        self.writes.push((field, text.to_string()));
+        cx.notify();
+    }
+
+    fn write_input(
+        &mut self,
+        field: Field,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = match field {
+            Field::Source => &self.source_input,
+            Field::Name => &self.name_input,
+            Field::Command => &self.command_input,
+            Field::Url => &self.url_input,
+            Field::Query => &self.query_input,
+            Field::Registry => &self.registry_input,
+            Field::McpRegistry => &self.mcp_registry_input,
+            Field::Providers => &self.providers_input,
+            Field::Env | Field::Headers | Field::Config => {
+                let area = match field {
+                    Field::Env => &self.mcp_env_input,
+                    Field::Headers => &self.mcp_headers_input,
+                    _ => &self.mcp_config_input,
+                };
+                area.update(cx, |input, cx| input.set_value(text, window, cx));
+                return;
+            }
         };
-        ns_ui::notify(&self.toaster, severity, &text, cx);
+        line.update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
+    /// Takes a workspace off the list. The folder itself is left alone.
+    fn drop_project(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.projects.retain(|item| item != path);
+        if self.active_project.as_deref() == Some(path) {
+            self.active_project = self.projects.first().cloned();
+        }
+        engine::save_projects(&self.projects, self.active_project.as_deref());
+        if self.scope == Scope::Project {
+            self.reload(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Puts the collected skill folder into the file tree.
+    fn fill_tree(&mut self, cx: &mut Context<Self>) {
+        let files = &self.skill_files;
+        let root = files.root.clone().unwrap_or_default();
+        let open = chosen_file(&root, &self.file_path, &files.items);
+        let folders = open_folders(&root, &open, &files.items);
+        let nodes = tree_nodes(&files.items, &folders);
+        self.tree.update(cx, |tree, cx| {
+            tree.set_items(nodes, cx);
+            let at = tree.index_of(&SharedString::from(open));
+            tree.set_selected_index(at, cx);
+        });
+    }
+
+    /// Sends the input a dev command queued; the render has the window.
+    #[cfg(feature = "devtools")]
+    fn send_dev_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.dev_key.take() {
+            window.defer(cx, move |window, cx| {
+                if let Ok(keystroke) = gpui::Keystroke::parse(key.leak()) {
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+            });
+        }
+        if let Some(drag) = self.dev_drag.take() {
+            window.defer(cx, move |window, cx| dispatch_dev_drag(window, drag, cx));
+        }
+        if let Some(pointer) = self.dev_pointer.take() {
+            window.defer(cx, move |window, cx| {
+                dispatch_dev_pointer(window, pointer, cx)
+            });
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -1214,7 +1340,15 @@ impl SyncaWindow {
                     return;
                 }
                 match engine::parse_probe(&text) {
-                    Ok(rows) => this.toast(engine::probe_toast(&rows), cx),
+                    Ok(rows) => {
+                        // A probe that failed stays on screen.
+                        let message = engine::probe_toast(&rows);
+                        if message.contains(" failed") {
+                            this.fail(message, cx);
+                        } else {
+                            this.note(message, cx);
+                        }
+                    }
                     Err(message) => this.toast(format!("Failed to probe MCPs: {message}"), cx),
                 }
                 this.reload(cx);
@@ -1327,9 +1461,7 @@ impl SyncaWindow {
     #[cfg(feature = "devtools")]
     pub(crate) fn apply_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.query_job = self.query_job.wrapping_add(1);
-        self.query = query.to_string();
-        self.query_input
-            .update(cx, |input, cx| input.set_text(query.to_string(), cx));
+        self.set_field(Field::Query, query, cx);
         self.refresh_inventory();
     }
 
@@ -1365,6 +1497,18 @@ impl SyncaWindow {
         self.persist_panel(cx);
         self.publish_menus(cx);
         cx.notify();
+    }
+
+    fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
+        self.light = light;
+        ns_ui::set_light(light);
+        ns_ui::apply_kit_theme(light, cx);
+        cx.spawn(async move |_this, cx| {
+            cx.background_spawn(async move { engine::write_flag("synca.light", light) })
+                .await;
+        })
+        .detach();
+        cx.refresh_windows();
     }
 
     fn persist_panel(&self, cx: &mut Context<Self>) {
@@ -1429,6 +1573,7 @@ impl SyncaWindow {
         let settings = self.panel == Panel::Settings;
         cx.set_menus(
             ns_ui::keys::StandardMenus::new("Synca", cx)
+                .kit_edit()
                 .menu(Menu::new("View").items(vec![
                 MenuItem::action(
                     if activity {
@@ -1483,7 +1628,7 @@ impl SyncaWindow {
                         if ok {
                             this.toast(message, cx);
                         } else {
-                            ns_ui::notify(&this.toaster, Severity::Warning, &message, cx);
+                            this.fail(message, cx);
                         }
                         this.route = Route::List;
                         this.reload(cx);
@@ -1500,7 +1645,7 @@ impl SyncaWindow {
                             } else {
                                 engine::failure_message(&text)
                             };
-                            ns_ui::notify(&this.toaster, Severity::Warning, &message, cx);
+                            this.fail(message, cx);
                         }
                         if ok || partial {
                             let (chips, conflicts) = engine::parse_plan(&text);
@@ -1519,7 +1664,7 @@ impl SyncaWindow {
                     }
                     After::Update => {
                         if !ok && let Some(message) = engine::contract_failure(&text) {
-                            ns_ui::notify(&this.toaster, Severity::Warning, &message, cx);
+                            this.fail(message.clone(), cx);
                             this.update_text = message;
                             this.update_clean = None;
                             this.update_ready = false;
@@ -1528,14 +1673,11 @@ impl SyncaWindow {
                             return;
                         }
                         let report = ns_ui::parse_update("synca", &text);
-                        let severity = if report.available {
-                            Severity::Info
-                        } else if report.latest.is_empty() {
-                            Severity::Warning
+                        if !report.available && report.latest.is_empty() {
+                            this.fail(report.text.clone(), cx);
                         } else {
-                            Severity::Success
-                        };
-                        ns_ui::notify(&this.toaster, severity, &report.text, cx);
+                            this.note(report.text.clone(), cx);
+                        }
                         this.update_text = report.text;
                         this.update_clean = None;
                         this.update_ready = report.available;
@@ -1646,32 +1788,17 @@ impl SyncaWindow {
         cx.notify();
     }
 
-    /// Fills one mirrored install-form field from a dev request.
-    fn set_mcp_field(
-        slot: &mut String,
-        input: &Entity<TextInput>,
-        value: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(text) = value else {
-            return;
-        };
-        input.update(cx, |input, cx| input.set_text(text.to_string(), cx));
-        *slot = text.to_string();
-    }
-
     /// Clears every MCP install-form field, inputs included.
     fn reset_mcp_form(&mut self, cx: &mut Context<Self>) {
-        for (slot, input) in [
-            (&mut self.mcp_name, &self.name_input),
-            (&mut self.mcp_command, &self.command_input),
-            (&mut self.mcp_url, &self.url_input),
-            (&mut self.mcp_env, &self.mcp_env_input),
-            (&mut self.mcp_headers, &self.mcp_headers_input),
-            (&mut self.mcp_config, &self.mcp_config_input),
+        for field in [
+            Field::Name,
+            Field::Command,
+            Field::Url,
+            Field::Env,
+            Field::Headers,
+            Field::Config,
         ] {
-            input.update(cx, |input, cx| input.set_text(String::new(), cx));
-            slot.clear();
+            self.set_field(field, "", cx);
         }
         self.mcp_transport_kind = McpTransportKind::Stdio;
         self.mcp_transport = "stdio".into();
@@ -1987,12 +2114,7 @@ impl SyncaWindow {
                 this.load_activity();
                 let score = format!("{ok}/{total} {done}");
                 match failure {
-                    Some(message) => ns_ui::notify(
-                        &this.toaster,
-                        Severity::Warning,
-                        &format!("{score}\n{message}"),
-                        cx,
-                    ),
+                    Some(message) => this.fail(format!("{score}\n{message}"), cx),
                     None => this.toast(score, cx),
                 }
                 this.reload(cx);
@@ -2021,8 +2143,6 @@ impl SyncaWindow {
             title: title.into(),
             message: message.into(),
             confirm: confirm.into(),
-            confirm_icon: "trash",
-            destructive: true,
         });
         self.pending = Some(pending);
         cx.notify();
@@ -2030,17 +2150,6 @@ impl SyncaWindow {
 
     /// Escape, the scrim, and Cancel land here. Confirm takes `pending` first,
     /// so a close that follows it finds nothing left to drop.
-    /// The width the list is drawn at: the whole window but the rail when it
-    /// shows one pane, else the dragged width with room left for the detail.
-    fn list_width(&self) -> f32 {
-        let room = ns_ui::viewport_width() - 40.;
-        if ns_ui::is_compact() {
-            room
-        } else {
-            self.sidebar_width.min(room - ns_ui::MIN_PANE)
-        }
-    }
-
     fn cancel_ask(&mut self, cx: &mut Context<Self>) {
         if self.ask.is_none() && self.pending.is_none() {
             return;
@@ -2048,72 +2157,6 @@ impl SyncaWindow {
         self.ask = None;
         self.pending = None;
         cx.notify();
-    }
-
-    /// The confirmation as a card over a scrim, centered on the window.
-    /// Ely's `ConfirmationCard` stays in the column it is placed in.
-    fn ask_layer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let ask = self.ask.clone()?;
-        let entity = cx.entity();
-        let dismiss = entity.clone();
-        let mut dialog = ns_ui::dialog(
-            "synca-ask",
-            ask.title.clone(),
-            Some(ask.message.clone()),
-            0.,
-            move |_, app| {
-                dismiss.update(app, |this, cx| this.cancel_ask(cx));
-            },
-        );
-        dialog = dialog.action(|close| {
-            div()
-                .id("ask-cancel-tip")
-                .flex_none()
-                .tooltip(Tooltip::text("Close without changing anything"))
-                .child(
-                    Button::new("ask-cancel", "Cancel")
-                        .on_click(move |_, window, cx| close(window, cx)),
-                )
-        });
-        let label = ask.confirm.clone();
-        let tip = ask.message.clone();
-        let variant = if ask.destructive {
-            ButtonVariant::Danger
-        } else {
-            ButtonVariant::Primary
-        };
-        let run = entity;
-        dialog = dialog.action(move |close| {
-            div()
-                .id("ask-confirm-tip")
-                .flex_none()
-                .tooltip(Tooltip::text(tip))
-                .child(Button::new("ask-confirm", label).variant(variant).on_click(
-                    move |_, window, cx| {
-                        run.update(cx, |this, cx| this.confirm(cx));
-                        close(window, cx);
-                    },
-                ))
-        });
-        Some(dialog.into_any_element())
-    }
-
-    /// The dry-run plan as a card over the page. Escape and the scrim return
-    /// to the page without applying. The card has no close button.
-    fn plan_layer(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if self.route != Route::Plan {
-            return None;
-        }
-        let entity = cx.entity();
-        let content = plan_body(self, div().flex().flex_col().gap_2(), cx);
-        let dialog = ns_ui::dialog("synca-plan", "Plan", None, 0., move |_, app| {
-            entity.update(app, |this, cx| {
-                this.route = Route::List;
-                cx.notify();
-            });
-        })
-        .child(content);
-        Some(dialog.into_any_element())
     }
 
     fn add_project(&mut self, path: String, cx: &mut Context<Self>) {
@@ -2168,7 +2211,7 @@ impl SyncaWindow {
         }
         let before = self.selected;
         self.route = Route::List;
-        if modifiers.secondary() {
+        if modifiers.secondary(cx) {
             if !self.bulk.remove(&index) {
                 self.bulk.insert(index);
             }
@@ -2228,7 +2271,7 @@ impl SyncaWindow {
         if visible.is_empty() {
             return;
         }
-        if modifiers.secondary() && keystroke.key == "a" {
+        if modifiers.secondary(cx) && keystroke.key == "a" {
             self.bulk = visible.iter().copied().collect();
             if self.selected.is_none() {
                 self.selected = visible.first().copied();
@@ -2238,7 +2281,7 @@ impl SyncaWindow {
             cx.notify();
             return;
         }
-        if modifiers.shift && !modifiers.secondary() {
+        if modifiers.shift && !modifiers.secondary(cx) {
             let Some(delta) = (match keystroke.key.as_str() {
                 "up" => Some(-1),
                 "down" => Some(1),
@@ -2270,8 +2313,6 @@ impl SyncaWindow {
         self.file_preview.clear();
         self.file_path.clear();
         self.file_scroll = ScrollHandle::new();
-        self.tree_scroll = ScrollHandle::new();
-        self.markdown = None;
     }
 
     /// Makes `index` the primary row without dropping the rest of the bulk.
@@ -2292,44 +2333,19 @@ impl SyncaWindow {
         cx.notify();
     }
 
-    /// A right click opens the row menu at the pointer. A row outside the
-    /// selection joins it first, so the menu speaks for the row under the
-    /// pointer unless it was already part of a bulk selection.
-    fn right_click_row(&mut self, index: usize, at: Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    /// A row outside the selection joins it before its menu opens, so the menu
+    /// speaks for the row under the pointer unless it was already part of a
+    /// bulk selection.
+    fn right_click_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if !self.bulk.contains(&index) {
             self.click_row(index, gpui::Modifiers::default(), cx);
         }
-        self.menu_seq = self.menu_seq.wrapping_add(1);
-        self.row_menu = Some(RowMenu {
-            row: index,
-            number: self.menu_seq,
-            at,
-        });
         cx.notify();
     }
 
     /// Keys of the selected entries of one kind, in sidebar order.
     fn target_keys(&self, kind: Kind) -> Vec<String> {
         keys_for_kind(&self.entries, &self.bulk, kind)
-    }
-
-    /// Opens the per-agent menu for one detail chip. The `⋯` button and a
-    /// right click both land here.
-    fn open_agent_menu(
-        &mut self,
-        key: String,
-        agent: String,
-        at: Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.menu_seq = self.menu_seq.wrapping_add(1);
-        self.agent_menu = Some(AgentMenu {
-            key,
-            agent,
-            number: self.menu_seq,
-            at,
-        });
-        cx.notify();
     }
 
     /// Confirm a full delete. Skills lose the canonical tree and every agent
@@ -2399,13 +2415,6 @@ fn self_keep_selection(window: &mut SyncaWindow) {
         .is_some_and(|anchor| anchor >= window.entries.len())
     {
         window.anchor = None;
-    }
-    if window
-        .row_menu
-        .as_ref()
-        .is_some_and(|menu| menu.row >= window.entries.len())
-    {
-        window.row_menu = None;
     }
     if window.selected.is_none() && !window.entries.is_empty() {
         window.selected = Some(0);
@@ -2544,263 +2553,6 @@ fn apply_now(
     }
 }
 
-impl Render for SyncaWindow {
-    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "devtools")]
-        let _clock = perf::clock();
-        let user_on = self.scope == Scope::User;
-        let loading = self.busy && self.entries.is_empty();
-        // The row fill tracks the open skill. Settings, Activity, and Update
-        // replace that page, so the rows stay plain. A plan dialog does not.
-        let paint_focus = sidebar_paints_entry_focus(
-            self.route,
-            self.panel != Panel::Closed,
-            ns_ui::is_compact(),
-            ns_ui::compact_pane() == ns_ui::CompactPane::Detail,
-        );
-        let selected = paint_focus.then_some(self.selected).flatten();
-        let focused = paint_focus && self.list_focus.is_focused(window);
-        let mut list = div().flex().flex_col();
-        if loading {
-            list = list
-                .child(
-                    div()
-                        .px(px(SIDEBAR_INSET))
-                        .py(px(8.))
-                        .child(working_row("inventory-wait", "Loading…")),
-                )
-                .child(skeleton_list("inventory-skeleton", 8));
-        } else {
-            // Only the rows near the viewport are built; the others keep their
-            // height through spacers, so scrolling and reveal are unchanged.
-            let view = f32::from(self.list_scroll.bounds().size.height);
-            let seen = -f32::from(self.list_scroll.offset().y);
-            let inventory = &self.inventory;
-            let entries = &self.entries;
-            let row_menu = self
-                .row_menu
-                .as_ref()
-                .map(|menu| (menu.row, menu.number, menu.at));
-            let skills_top = rows_origin(&[], inventory.skills.len());
-            let mcps_top = rows_origin(&[inventory.skills.len()], inventory.mcps.len());
-            let columns = list_columns(self.list_width());
-            list = inventory_group(
-                list,
-                Kind::Skill,
-                "Skills",
-                "No skills",
-                &self.query,
-                &inventory.skills,
-                &inventory.skills_note,
-                entries,
-                columns,
-                inventory,
-                rows_in_view(inventory.skills.len(), skills_top, view, seen),
-                selected,
-                &self.bulk,
-                paint_focus,
-                row_menu,
-                focused,
-                &self.list_focus,
-                cx,
-            );
-            list = inventory_group(
-                list,
-                Kind::Mcp,
-                "MCP",
-                "No MCP servers",
-                &self.query,
-                &inventory.mcps,
-                &inventory.mcps_note,
-                entries,
-                columns,
-                inventory,
-                rows_in_view(inventory.mcps.len(), mcps_top, view, seen),
-                selected,
-                &self.bulk,
-                paint_focus,
-                row_menu,
-                focused,
-                &self.list_focus,
-                cx,
-            );
-        }
-        let mut sidebar = div()
-            .relative()
-            .w_full()
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .child(div().flex_shrink(0.).w_full().child(tab_strip(
-                "scope-tabs",
-                [
-                    ("user", "user", "User"),
-                    ("workspace", "folder", "Workspace"),
-                ],
-                if user_on { "user" } else { "workspace" },
-                cx.listener(|this, value: &SharedString, _, cx| {
-                    this.scope = if value.as_ref() == "user" {
-                        Scope::User
-                    } else {
-                        Scope::Project
-                    };
-                    this.reload(cx);
-                }),
-            )));
-        if !user_on {
-            sidebar = sidebar.child(workspace_trigger(self, cx));
-        }
-        sidebar = sidebar.child(inventory_search(self));
-        sidebar = sidebar.child(
-            div()
-                .flex_1()
-                .min_h(px(0.))
-                .flex()
-                .flex_col()
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    if this.list_focus.is_focused(window) {
-                        this.on_list_modified_key(event, cx);
-                    }
-                }))
-                .child(sidebar_keys(
-                    "synca-sidebar",
-                    &self.list_focus,
-                    sidebar_scroll_tracked(&self.list_scroll, list),
-                    cx.listener(|this, key: &SidebarKey, _, cx| this.on_list_key(*key, cx)),
-                )),
-        );
-        sidebar = sidebar.child(sync_actions(cx));
-
-        let page = main_page(self.panel, self.route);
-        let title = match page {
-            MainPage::Detail => self
-                .selected
-                .and_then(|index| self.entries.get(index))
-                .map(|entry| entry.title.clone())
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| self.scope_title().to_string()),
-            MainPage::Activity => "Activity".into(),
-            MainPage::Settings => "Settings".into(),
-            MainPage::Update => "Update".into(),
-        };
-
-        let mut body = div().flex().flex_col().gap_2();
-        body = match page {
-            MainPage::Detail => list_body(self, body, cx),
-            MainPage::Activity => activity_body(self, body, cx),
-            MainPage::Settings => settings_body(self, body, cx),
-            MainPage::Update => update_body(self, body, cx),
-        };
-        let rail = rail(self, cx).into_any_element();
-        let meta = if self.version.is_empty() {
-            self.scope_title().to_string()
-        } else {
-            format!("{} · {}", self.scope_title(), self.version)
-        };
-        if self.busy && !self.entries.is_empty() {
-            body = body.child(working_row("synca-wait", synca_wait(self)));
-        }
-        #[cfg(feature = "devtools")]
-        if let Some(key) = self.dev_key.take() {
-            window.defer(cx, move |window, cx| {
-                if let Ok(keystroke) = gpui::Keystroke::parse(&key) {
-                    window.dispatch_keystroke(keystroke, cx);
-                }
-            });
-        }
-        #[cfg(feature = "devtools")]
-        if let Some(drag) = self.dev_drag.take() {
-            window.defer(cx, move |window, cx| dispatch_dev_drag(window, drag, cx));
-        }
-        #[cfg(not(feature = "devtools"))]
-        let _ = &window;
-        let onboarding = self.onboarding.map(|tab| {
-            let entity = cx.entity();
-            let close = move |window: &mut gpui::Window, app: &mut gpui::App| {
-                let _ = window;
-                entity.update(app, |this, cx| {
-                    this.onboarding = None;
-                    cx.notify();
-                });
-            };
-            let strip = tab_strip_equal(
-                "install-tabs",
-                [
-                    ("skill", "skill", "Skill"),
-                    ("mcp", "plug", "MCP server"),
-                    ("registry", "globe", "Registry"),
-                    ("mcp-registry", "server", "MCP Registry"),
-                ],
-                tab.key(),
-                cx.listener(|this, value: &SharedString, _, cx| {
-                    this.pick_install_tab(InstallTab::from_key(value), cx);
-                }),
-            );
-            let start = div().flex().flex_col().gap_2().child(strip);
-            let body = match tab {
-                InstallTab::Skill => install_body(self, start, cx),
-                InstallTab::Mcp => mcp_body(self, start, cx),
-                InstallTab::Registry => registry::body(self, start, cx),
-                InstallTab::McpRegistry => mcp_registry::body(self, start, cx),
-            };
-            // The forms use more than the card's 440 when the window shows one pane.
-            ns_ui::dialog(
-                "synca-onboarding",
-                "Install",
-                Some(tab.detail().into()),
-                ns_ui::COMPACT_BELOW,
-                close,
-            )
-            .child(body)
-            .into_any_element()
-        });
-        let ask = self.ask_layer(cx);
-        let plan_dialog = self.plan_layer(cx);
-        let toasts = ToastViewport::new("synca-toasts", &self.toaster);
-        div()
-            .size_full()
-            .child(chrome_busy_resizable(
-                sidebar,
-                title,
-                body,
-                None,
-                None,
-                Some(rail),
-                if self.busy {
-                    "Working".into()
-                } else {
-                    self.status.clone()
-                },
-                self.busy,
-                meta,
-                None,
-                SidebarResize::new(
-                    self.sidebar_width,
-                    engine::SIDEBAR_MIN,
-                    engine::SIDEBAR_MAX,
-                    {
-                        let entity = cx.entity();
-                        move |width, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                if (this.sidebar_width - width).abs() < 0.5 {
-                                    return;
-                                }
-                                this.sidebar_width = width;
-                                this.schedule_sidebar_save(cx);
-                                cx.notify();
-                            });
-                        }
-                    },
-                ),
-            ))
-            .children(onboarding)
-            .children(plan_dialog)
-            .children(ask)
-            .child(toasts)
-    }
-}
-
 /// Names the feature that set `busy`. Reload says Loading, a plan says Applying,
 /// and a command keeps the generic Working the status bar already uses.
 fn synca_wait(window: &SyncaWindow) -> &'static str {
@@ -2811,391 +2563,6 @@ fn synca_wait(window: &SyncaWindow) -> &'static str {
     } else {
         "Working…"
     }
-}
-
-/// Pinned commands under the list, one list row each: a button grid clips the
-/// long names once the sidebar is narrow. Everyday commands lead and the rare
-/// ones sit under their own heading.
-fn sync_actions(cx: &mut Context<SyncaWindow>) -> impl IntoElement + use<> {
-    let theme = theme();
-    div()
-        .flex_shrink_0()
-        .w_full()
-        .pt(px(4.))
-        .pb(px(6.))
-        .flex()
-        .flex_col()
-        .border_t_1()
-        .border_color(theme.border)
-        .child(command_row(
-            "install",
-            "download",
-            "Install…",
-            "Install a skill, add an MCP server, or search skills.sh",
-            Some("⌘1 Skill · ⌘2 MCP · ⌘3 Registry"),
-            true,
-            cx.listener(|this, _, _, cx| this.open_install(InstallTab::Skill, cx)),
-        ))
-        .child(command_row(
-            "reload",
-            "refresh",
-            "Reload",
-            "Reload the inventory",
-            None,
-            false,
-            cx.listener(|this, _, _, cx| this.reload(cx)),
-        ))
-        .child(command_row(
-            "sync-all",
-            "sync",
-            "Sync all",
-            "Confirm, then sync every skill and MCP server to the enabled agents",
-            None,
-            false,
-            cx.listener(|this, _, _, cx| this.ask_sync_all(cx)),
-        ))
-        .child(command_caption("Maintenance"))
-        .child(command_row(
-            "check-updates",
-            "search",
-            "Check skill updates",
-            "Check skills installed from skills.sh for newer versions (preview first)",
-            None,
-            false,
-            cx.listener(|this, _, _, cx| this.plan_updates(Vec::new(), cx)),
-        ))
-        .child(command_row(
-            "check-mcp-updates",
-            "search",
-            "Check MCP updates",
-            "Check MCP servers installed from the registry for newer versions (preview first)",
-            None,
-            false,
-            cx.listener(|this, _, _, cx| this.plan_mcp_updates(Vec::new(), cx)),
-        ))
-        .child(command_row(
-            "restore-lock",
-            "restart",
-            "Restore from lock",
-            "Reinstall the skills the lock file records (preview first)",
-            None,
-            false,
-            cx.listener(|this, _, _, cx| this.plan_restore(cx)),
-        ))
-}
-
-/// A muted group label, lined up with the command icons at 16px.
-fn command_caption(text: &'static str) -> impl IntoElement {
-    let theme = theme();
-    div()
-        .w_full()
-        .h(px(22.))
-        .mt(px(4.))
-        .px(px(SIDEBAR_INSET + 8.))
-        .flex()
-        .items_center()
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.muted)
-        .child(text.to_uppercase())
-}
-
-/// One footer command. A list row, not a button: the label is left-aligned
-/// and keeps its full text in a narrow sidebar. GPUI runs `on_click` for Enter
-/// and Space too once the row has focus.
-fn command_row(
-    id: &'static str,
-    glyph: &'static str,
-    label: &'static str,
-    tip: &'static str,
-    shortcut: Option<&'static str>,
-    emphasize: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let theme = theme();
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .mx(px(SIDEBAR_INSET))
-        .h(px(30.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded_md()
-        .cursor_pointer()
-        .tab_index(0)
-        .text_sm()
-        .text_color(theme.text)
-        .when(emphasize, |row| row.font_weight(FontWeight::SEMIBOLD))
-        .hover(|style| style.bg(theme.hover))
-        .focus_visible(|style| style.bg(theme.hover))
-        .tooltip(command_tip(tip, shortcut))
-        .on_click(on_click)
-        .child(div().flex_none().child(icon_tinted(
-            glyph,
-            if emphasize { theme.accent } else { theme.muted },
-        )))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
-}
-
-/// Title, and a quiet shortcut when the command has one.
-fn command_tip(
-    title: &'static str,
-    shortcut: Option<&'static str>,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let title = SharedString::from(title);
-    let shortcut = shortcut.map(SharedString::from);
-    move |window, cx| match &shortcut {
-        Some(shortcut) => Tooltip::with_meta(title.clone(), shortcut.clone())(window, cx),
-        None => Tooltip::text(title.clone())(window, cx),
-    }
-}
-
-/// One field for both sidebar groups. Typing filters titles and keys; Ely's
-/// `TextInput` owns the caret, selection, and undo history.
-fn inventory_search(window: &SyncaWindow) -> impl IntoElement + use<> {
-    div()
-        .flex_shrink_0()
-        .w_full()
-        .px(px(SIDEBAR_INSET))
-        .pt(px(8.))
-        .pb(px(4.))
-        .child(Input::new(&window.query_input))
-}
-
-/// The workspace picker: an Ely `Popover` whose panel lists the projects.
-///
-/// The opener is this app's own face, so the popover keeps its own open state
-/// and closes on Escape, a press outside, or a chosen row. The panel is
-/// built inside the popover's content run, so it exists only while the
-/// popover is open; the popover's close run reaches it through a slot.
-fn workspace_trigger(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> impl IntoElement {
-    let current = window
-        .active_project
-        .as_deref()
-        .map(ns_ui::path_name)
-        .unwrap_or_else(|| "Select workspace".into());
-    let tip: SharedString = window
-        .active_project
-        .as_deref()
-        .map(ns_ui::display_path)
-        .unwrap_or_else(|| "Choose a workspace folder".into())
-        .into();
-    let named = window.active_project.is_some();
-    let entity = cx.entity();
-    let close_slot: CloseSlot = Rc::new(RefCell::new(None));
-    div()
-        .flex_shrink(0.)
-        .h(px(32.))
-        .px(px(SIDEBAR_INSET))
-        .pt(px(4.))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            div()
-                .id("workspace-face-tip")
-                .flex_1()
-                .min_w(px(0.))
-                .tooltip(Tooltip::text(tip))
-                .child(Popover::with_opener(
-                    "workspace-popover",
-                    move |toggle| {
-                        Button::new("workspace-face", current.clone())
-                            .variant(if named {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .size(ControlSize::Md)
-                            .icon(IconName::Folder)
-                            .trailing_icon(IconName::ChevronsUpDown)
-                            .on_click(move |_, window, cx| toggle(window, cx))
-                    },
-                    // The panel is built here, which the popover runs only
-                    // while it is open; a closed popover costs no rows.
-                    move |close, _window, app| {
-                        *close_slot.borrow_mut() = Some(close);
-                        workspace_panel(&entity, close_slot.clone(), app)
-                    },
-                )),
-        )
-        .child({
-            let colors = theme();
-            div()
-                .id("add-workspace")
-                .size(px(28.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(colors.raised)
-                .border_1()
-                .border_color(colors.border)
-                .cursor_pointer()
-                .tab_index(0)
-                .hover(|style| style.bg(colors.hover))
-                .tooltip(Tooltip::text("Add a workspace folder"))
-                .child(icon("folder-plus"))
-                .on_click(cx.listener(|_this, _, _, cx| {
-                    cx.spawn(async move |this, cx| {
-                        let picked = cx
-                            .background_spawn(async {
-                                ns_ui::choose_folder("Choose a workspace folder")
-                            })
-                            .await;
-                        this.update(cx, |this, cx| {
-                            if let Some(path) = picked {
-                                this.add_project(path.trim_end_matches('/').to_string(), cx);
-                            }
-                        })
-                        .ok();
-                    })
-                    .detach();
-                }))
-        })
-}
-
-/// The popover's close run, filled in when the panel is built.
-type CloseSlot = Rc<RefCell<Option<Rc<dyn Fn(&mut Window, &mut App)>>>>;
-
-/// The popover's panel, built only while it is open: one row per project, each
-/// with a remove control at its end. The rows read the window through `entity`,
-/// so nothing about the panel is built while it is closed.
-///
-/// Ely wraps this panel in `p_3`. The negative margin cancels that padding, so
-/// the card has none. Each row carries its own padding.
-fn workspace_panel(
-    entity: &Entity<SyncaWindow>,
-    close: CloseSlot,
-    app: &mut App,
-) -> impl IntoElement + use<> {
-    let (projects, active) = {
-        let window = entity.read(app);
-        (window.projects.clone(), window.active_project.clone())
-    };
-    let theme = theme();
-    let scroll = entity.read(app).workspace_scroll.clone();
-    let mut panel = div()
-        .id("workspace-panel")
-        .flex()
-        .flex_col()
-        .m(rems(-0.75))
-        .rounded_lg()
-        .overflow_x_hidden()
-        .overflow_y_scroll()
-        .track_scroll(&scroll)
-        .on_scroll_wheel({
-            let scroll = scroll.clone();
-            move |event, window, cx| contain_scroll(&scroll, event, window, cx)
-        })
-        .min_w(px(240.))
-        .max_h(px(280.));
-    if projects.is_empty() {
-        panel = panel.child(
-            div()
-                .px_3()
-                .py_2()
-                .text_xs()
-                .text_color(theme.muted)
-                .child("No workspaces"),
-        );
-    }
-    for (index, path) in projects.into_iter().enumerate() {
-        let picked = active.as_ref() == Some(&path);
-        let (name, parent) = workspace_parts(&path);
-        panel = panel.child(workspace_row(
-            index, name, parent, path, picked, entity, &close,
-        ));
-    }
-    panel
-}
-
-fn workspace_row(
-    index: usize,
-    name: String,
-    parent: String,
-    path: String,
-    picked: bool,
-    entity: &Entity<SyncaWindow>,
-    close: &CloseSlot,
-) -> impl IntoElement {
-    let theme = theme();
-    let select_path = path.clone();
-    let remove_path = path;
-    let close_pick = close.clone();
-    let pick_entity = entity.clone();
-    let remove_entity = entity.clone();
-    div()
-        .id(SharedString::from(format!("ws-{index}")))
-        .h(px(32.))
-        .px_3()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded_md()
-        .cursor_pointer()
-        .text_sm()
-        .text_color(theme.text)
-        .when(picked, |row| row.bg(theme.selected))
-        .when(!picked, |row| row.hover(|style| style.bg(theme.selected)))
-        .on_click(move |_, window, cx| {
-            pick_entity.update(cx, |this, cx| {
-                this.active_project = Some(select_path.clone());
-                engine::save_projects(&this.projects, this.active_project.as_deref());
-                if let Some(close) = close_pick.borrow().as_ref() {
-                    close(window, cx);
-                }
-                this.reload(cx);
-            });
-        })
-        .child(div().flex_none().child(icon("folder")))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .items_baseline()
-                .gap(px(8.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(div().min_w(px(24.)).flex_shrink_1().truncate().child(name))
-                .when(!parent.is_empty(), |row| {
-                    row.child(
-                        div()
-                            .min_w(px(0.))
-                            .flex_shrink(8.)
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child(parent),
-                    )
-                }),
-        )
-        .child(icon_button(
-            SharedString::from(format!("ws-rm-{index}")),
-            "trash",
-            "Remove",
-            IconTone::Danger,
-            move |_, _, cx| {
-                cx.stop_propagation();
-                remove_entity.update(cx, |this, cx| {
-                    this.projects.retain(|item| item != &remove_path);
-                    if this.active_project.as_ref() == Some(&remove_path) {
-                        this.active_project = this.projects.first().cloned();
-                    }
-                    engine::save_projects(&this.projects, this.active_project.as_deref());
-                    if this.scope == Scope::Project {
-                        this.reload(cx);
-                    } else {
-                        cx.notify();
-                    }
-                });
-            },
-        ))
 }
 
 fn workspace_parts(path: &str) -> (String, String) {
@@ -3226,10 +2593,6 @@ struct DetailLayout {
     /// Tree height when it sits above the preview.
     tree_h: f32,
     file_pane_h: f32,
-}
-
-fn detail_content_width() -> f32 {
-    (ns_ui::body_width() - 24.).max(240.)
 }
 
 fn detail_layout(content: f32) -> DetailLayout {
@@ -3281,635 +2644,6 @@ fn detail_layout(content: f32) -> DetailLayout {
     }
 }
 
-/// Width of one stat card so `cols` of them, plus 8px gaps, fit in `area`.
-fn stat_card_width(area: f32, cols: u32) -> f32 {
-    let cols = cols.max(1) as f32;
-    let gap = 8. * (cols - 1.);
-    ((area - gap) / cols).floor() - 1.
-}
-
-fn list_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let selected = window
-        .selected
-        .filter(|index| window.entries.get(*index).is_some());
-    let Some(index) = selected else {
-        if window.busy {
-            return body.child(loading_pane("detail-wait", "Loading the inventory…"));
-        }
-        return body.child(
-            if window.scope == Scope::Project && window.dir().is_none() {
-                EmptyState::new("list-empty", IconName::Folder, "No workspace selected")
-                    .body("Pick or add a workspace folder to list its skills and MCP servers.")
-            } else if window.entries.is_empty() {
-                EmptyState::new("list-empty", IconName::Inbox, "Nothing here yet")
-                    .body("Use Install… to add a skill or an MCP server.")
-            } else {
-                EmptyState::new(
-                    "list-empty",
-                    IconName::Package,
-                    "Select a skill or an MCP server",
-                )
-            },
-        );
-    };
-    let entry = &window.entries[index];
-    let theme = theme();
-    let state_badge = entry
-        .mismatch
-        .then(|| chip("Out of sync", Tone::Warn).into_any_element());
-    let origin_badge = Some(detail_origin_badge(index, entry));
-    let kind_label = if entry.kind == Kind::Skill {
-        "Skill"
-    } else {
-        "MCP server"
-    };
-    let scope_label = if window.scope == Scope::Project {
-        "workspace"
-    } else {
-        "user"
-    };
-    let location = entry
-        .paths
-        .first()
-        .map(|path| ns_ui::display_path(path))
-        .unwrap_or_else(|| "not installed".into());
-    let content_w = detail_content_width();
-    let layout = detail_layout(content_w);
-    let stats_w = if layout.agents_beside {
-        (content_w - 8. - 280.).max(240.)
-    } else {
-        content_w
-    };
-    let card_w = stat_card_width(stats_w, layout.card_cols);
-
-    body = body.child(
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .gap_3()
-            .pb_3()
-            .child(
-                div()
-                    .w(px(38.))
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .bg(theme.selected)
-                    .child(icon(if entry.kind == Kind::Skill {
-                        "book-open"
-                    } else {
-                        "plug"
-                    })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .min_w(px(0.))
-                                    .flex_1()
-                                    .whitespace_normal()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(selectable(
-                                        format!("detail-title-{index}"),
-                                        entry.title.clone(),
-                                    )),
-                            )
-                            .children(origin_badge)
-                            .children(state_badge),
-                    )
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child(selectable(
-                                format!("detail-meta-{index}"),
-                                format!("{kind_label} · {scope_label} scope · {location}"),
-                            )),
-                    ),
-            ),
-    );
-    body = entry_actions(body, entry, cx);
-    let agent_menu = window.agent_menu.as_ref().and_then(|menu| {
-        (menu.key == entry.key).then_some((menu.agent.as_str(), menu.number, menu.at))
-    });
-    let synced_tone = match entry.synced {
-        Some(synced) if !entry.links.is_empty() && synced == entry.links.len() => Some(theme.ok),
-        Some(_) if !entry.links.is_empty() => Some(theme.warn),
-        _ => None,
-    };
-    let mut stats = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.))
-        .child(detail_card(
-            format!("detail-scope-{index}"),
-            "Scope",
-            scope_label.into(),
-            None,
-            None,
-            card_w,
-            theme,
-        ))
-        .child(if entry.mismatch {
-            detail_card(
-                format!("detail-sync-{index}"),
-                "Sync state",
-                "Out of sync".into(),
-                Some(theme.warn),
-                None,
-                card_w,
-                theme,
-            )
-        } else {
-            detail_card(
-                format!("detail-sync-{index}"),
-                "Sync state",
-                "In sync".into(),
-                Some(theme.ok),
-                None,
-                card_w,
-                theme,
-            )
-        })
-        .child(detail_card(
-            format!("detail-synced-{index}"),
-            "Synced agents",
-            synced_agents_label(entry),
-            synced_tone,
-            Some(SharedString::from(
-                "Agent links whose copy matches the hub. A dash means the CLI did not report the hub hash.",
-            )),
-            card_w,
-            theme,
-        ))
-        .child(detail_card(
-            format!("detail-tokens-{index}"),
-            "Tokens",
-            entry_tokens_label(entry).to_string(),
-            None,
-            entry.tokens.map(|_| SharedString::from(tokens_tip(entry))),
-            card_w,
-            theme,
-        ));
-    stats = if layout.agents_beside {
-        stats.flex_1().min_w(px(0.))
-    } else {
-        stats.w_full()
-    };
-    let mut facts = div()
-        .w_full()
-        .flex()
-        .gap(px(8.))
-        .child(stats)
-        .child(agents_card(
-            entry,
-            agent_menu,
-            theme,
-            layout.agents_beside,
-            cx,
-        ));
-    facts = if layout.agents_beside {
-        facts.items_stretch()
-    } else {
-        facts.flex_col()
-    };
-    body = body.child(facts);
-    if !entry.description.is_empty() {
-        body = body.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded_md()
-                .bg(theme.raised)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted)
-                        .child("ABOUT"),
-                )
-                .child(div().text_sm().child(selectable(
-                    format!("detail-about-{index}"),
-                    entry.description.clone(),
-                ))),
-        );
-    }
-    if let Some(section) = server_section(index, entry) {
-        body = body.child(section);
-    }
-    let skill = entry.kind == Kind::Skill;
-    if skill {
-        // The tree, the default file and its preview are read once per
-        // selection; a repaint reuses them.
-        let key = (window.entries_gen, index);
-        if window.skill_files.key != key {
-            let paths = window.entries[index].paths.clone();
-            window.skill_files = SkillFilesCache::collect(&paths, key);
-        }
-    }
-    if skill && window.skill_files.root.is_some() {
-        let files = &window.skill_files;
-        body = body.child(
-            div()
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .pt_2()
-                .h(px(layout.file_pane_h))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pb_2()
-                        .child(div().w(px(3.)).h(px(14.)).rounded_sm().bg(theme.accent))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted)
-                                .child("FILES"),
-                        ),
-                )
-                .child(div().flex_1().min_h(px(0.)).child(skill_files(
-                    files,
-                    &window.file_path,
-                    &window.file_preview,
-                    &window.file_scroll,
-                    &window.tree_scroll,
-                    &mut window.markdown,
-                    cx,
-                ))),
-        );
-    }
-    body
-}
-
-/// The SERVER section of an MCP entry's detail: a transport chip, the endpoint
-/// or command, enabled state, env/header names and the recorded provenance.
-/// Values were masked by the CLI, so only names are shown here.
-fn server_section(index: usize, entry: &Entry) -> Option<gpui::AnyElement> {
-    let spec = entry.server.as_ref()?;
-    let theme = theme();
-    let (transport, tone) = match spec.transport.as_deref() {
-        Some("http") => ("HTTP", Tone::Accent),
-        Some("sse") => ("SSE", Tone::Accent),
-        Some("stdio") => ("stdio", Tone::Neutral),
-        _ => ("unknown", Tone::Neutral),
-    };
-    let mut rows = div().flex().flex_col().gap_1().text_sm();
-    if let Some(endpoint) = &spec.endpoint {
-        rows = rows.child(div().child(selectable(
-            format!("detail-endpoint-{index}"),
-            endpoint.clone(),
-        )));
-    } else {
-        rows = rows.child(
-            div()
-                .text_color(theme.muted)
-                .child("No endpoint or command recorded"),
-        );
-    }
-    let mut facts: Vec<String> = Vec::new();
-    facts.push(match spec.enabled {
-        Some(true) => "Enabled".into(),
-        Some(false) => "Disabled".into(),
-        None => "Enabled state unknown".into(),
-    });
-    if !spec.env_keys.is_empty() {
-        facts.push(format!("env: {}", spec.env_keys.join(", ")));
-    }
-    if !spec.header_keys.is_empty() {
-        facts.push(format!("headers: {}", spec.header_keys.join(", ")));
-    }
-    rows = rows.child(
-        div()
-            .text_color(theme.muted)
-            .child(SharedString::from(facts.join(" · "))),
-    );
-    if let Some(source) = &entry.source {
-        let mut line = format!("Installed from {source}");
-        if let Some(version) = &entry.source_version {
-            line.push_str(&format!("@{version}"));
-        }
-        if let Some(kind) = &entry.source_type {
-            line.push_str(&format!(" ({kind})"));
-        }
-        rows = rows.child(div().text_color(theme.muted).child(line));
-    }
-    Some(
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_3()
-            .rounded_md()
-            .bg(theme.raised)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted)
-                            .child("SERVER"),
-                    )
-                    .child(chip(SharedString::from(transport), tone)),
-            )
-            .child(rows)
-            .into_any_element(),
-    )
-}
-
-/// Agents the entry is installed for: the count in the title, one chip each.
-/// A chip carries a status dot (synced, drift, unknown) and opens a menu with
-/// the per-agent actions; the `⋯` button and a right click both open it.
-fn agents_card(
-    entry: &Entry,
-    menu: Option<(&str, u64, Point<gpui::Pixels>)>,
-    theme: ns_ui::Theme,
-    beside: bool,
-    cx: &mut Context<SyncaWindow>,
-) -> impl IntoElement {
-    let mut tags = div().pt_1().flex().flex_wrap().gap_1();
-    if entry.links.is_empty() {
-        tags = tags.child(
-            div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child("Not installed"),
-        );
-    }
-    // Neutral badge colors: Ely's `Tone::colors` is crate-private, and these
-    // are the pair it uses for `Tone::Neutral`.
-    let (hover, fg_muted) = {
-        let colors = &cx.theme().colors;
-        (colors.hover, colors.fg_muted)
-    };
-    for (index, link) in entry.links.iter().enumerate() {
-        let (dot, dot_tip) = match link.synced {
-            Some(true) => (theme.ok, "Matches the hub"),
-            Some(false) => (theme.warn, "Drifted from the hub"),
-            None => (theme.muted, "Sync state unknown"),
-        };
-        let request = menu
-            .as_ref()
-            .filter(|(agent, _, _)| *agent == link.agent)
-            .map(|(_, number, at)| (*number, *at));
-        let chip = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .px(px(6.))
-            .h(px(20.))
-            .rounded_sm()
-            .bg(hover)
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg_muted)
-            .child(
-                div()
-                    .id(SharedString::from(format!("agent-dot-{index}")))
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(dot)
-                    .tooltip(Tooltip::text(dot_tip)),
-            )
-            .child(selectable(
-                format!("detail-agent-{index}"),
-                link.agent.clone(),
-            ))
-            .child({
-                let (key, agent, agent_label) =
-                    (entry.key.clone(), link.agent.clone(), link.agent.clone());
-                IconButton::new(
-                    SharedString::from(format!("agent-menu-{index}")),
-                    IconName::EllipsisVertical,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .tooltip(format!("Actions for {agent_label}"))
-                .on_click(cx.listener(
-                    move |this, event: &gpui::ClickEvent, _, cx| {
-                        let at = event.position();
-                        this.open_agent_menu(key.clone(), agent.clone(), at, cx);
-                    },
-                ))
-            });
-        let (host_key, host_agent) = (entry.key.clone(), link.agent.clone());
-        let host = div()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.open_agent_menu(host_key.clone(), host_agent.clone(), event.position, cx);
-                }),
-            )
-            .child(chip);
-        let chip_menu = agent_menu_for(link);
-        tags = tags.child(
-            ContextMenu::new(
-                SharedString::from(format!("agent-menu-host-{index}")),
-                chip_menu,
-            )
-            .manual(request)
-            .child(host),
-        );
-    }
-    let mut card = div().p_2().rounded_md().bg(theme.raised);
-    card = if beside {
-        card.w(px(280.)).flex_shrink_0()
-    } else {
-        card.w_full()
-    };
-    card.child(
-        div()
-            .text_xs()
-            .text_color(theme.muted)
-            .child(format!("Agents ({})", entry.links.len())),
-    )
-    .child(tags)
-}
-
-/// The per-agent chip menu copies or reveals that agent's path. Removing one
-/// agent stays on the CLI. The app's Remove deletes the whole entry.
-fn agent_menu_for(link: &AgentLink) -> ElyMenu {
-    let copy = link.path.clone();
-    let reveal = link.path.clone();
-    ElyMenu::new()
-        .item(
-            ElyMenuItem::new("Copy path")
-                .icon(IconName::Copy)
-                .on_click(move |_, _| {
-                    ns_ui::copy_text(&copy);
-                }),
-        )
-        .item(
-            ElyMenuItem::new("Reveal in Finder")
-                .icon(IconName::FolderOpen)
-                .on_click(move |_, _| {
-                    ns_ui::reveal(&reveal);
-                }),
-        )
-}
-
-fn detail_card(
-    id: impl Into<ElementId>,
-    label: &str,
-    value: String,
-    tone: Option<gpui::Rgba>,
-    tip: Option<SharedString>,
-    width: f32,
-    theme: ns_ui::Theme,
-) -> impl IntoElement {
-    let text_id = id.into();
-    let mut card = div()
-        .id(SharedString::from(format!("card-{text_id}")))
-        .w(px(width))
-        .flex_shrink_0()
-        .p_2()
-        .rounded_md()
-        .bg(theme.raised)
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .pt_1()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tone.unwrap_or(theme.text))
-                .child(selectable(text_id, value)),
-        );
-    if let Some(tip) = tip {
-        card = card.tooltip(Tooltip::text(tip));
-    }
-    card
-}
-
-/// Detail copy the pointer can select. The parent sets size, weight, and color;
-/// `SelectableText` draws the string and keeps the drag selection.
-fn selectable(id: impl Into<ElementId>, text: impl Into<SharedString>) -> SelectableText {
-    SelectableText::new(id, text)
-}
-
-/// One primary action; the rest are quiet. Remove sits after a divider and is
-/// an outline, so it never reads as the main button. It deletes the whole
-/// selection of this kind.
-fn entry_actions(body: gpui::Div, entry: &Entry, cx: &mut Context<SyncaWindow>) -> gpui::Div {
-    let name = entry.key.clone();
-    let kind = entry.kind;
-    let theme = theme();
-    let divider = || div().w(px(1.)).h(px(20.)).mx_1().bg(theme.border);
-    let row = div().w_full().flex().items_center().gap_2().flex_wrap();
-    if kind == Kind::Skill {
-        let sync_name = name.clone();
-        let update = (entry.origin == engine::Origin::Remote).then(|| {
-            let tip = match entry.source.as_deref() {
-                Some(source) => format!("Check {source} for a newer version (preview first)"),
-                None => "Check for a newer version (preview first)".to_string(),
-            };
-            tipped_button(
-                "update-one",
-                Some("refresh"),
-                "Update",
-                tip,
-                ButtonVariant::Secondary,
-                false,
-                cx.listener(move |this, _, _, cx| this.plan_updates(vec![name.clone()], cx)),
-            )
-        });
-        body.child(
-            row.child(button(
-                "sync-one",
-                "sync",
-                "Sync this",
-                cx.listener(move |this, _, _, cx| {
-                    this.plan_sync(Target::Skills, Some(sync_name.clone()), cx)
-                }),
-            ))
-            .children(update)
-            .child(divider())
-            .child(remove_button(
-                "remove",
-                kind,
-                "Delete the canonical copy and every agent link. This cannot be undone.",
-                cx,
-            )),
-        )
-    } else {
-        let sync_name = name.clone();
-        let update =
-            (entry.origin == engine::Origin::Remote && entry.source.is_some()).then(|| {
-                let tip = format!(
-                    "Re-read {} for a newer version (preview first)",
-                    entry.source.as_deref().unwrap_or("the registry")
-                );
-                tipped_button(
-                    "update-one-mcp",
-                    Some("refresh"),
-                    "Update",
-                    tip,
-                    ButtonVariant::Secondary,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.plan_mcp_updates(vec![name.clone()], cx)
-                    }),
-                )
-            });
-        body.child(
-            row.child(button(
-                "sync-mcp",
-                "sync",
-                "Sync this",
-                cx.listener(move |this, _, _, cx| {
-                    this.plan_sync(Target::Mcp, Some(sync_name.clone()), cx)
-                }),
-            ))
-            .children(update)
-            .child(divider())
-            .child(remove_button(
-                "remove-mcp",
-                kind,
-                "Delete the hub entry and every agent config. This cannot be undone.",
-                cx,
-            )),
-        )
-    }
-}
-
 struct TreeItem {
     name: String,
     path: String,
@@ -3956,9 +2690,10 @@ fn collect_tree(dir: &std::path::Path, depth: u32, out: &mut Vec<TreeItem>) {
     }
 }
 
-/// The flat, depth-ordered `TreeItem`s as nested Ely nodes keyed by path.
-fn tree_nodes(items: &[TreeItem]) -> Vec<TreeNode> {
-    fn build(items: &[TreeItem], from: usize, depth: u32) -> (Vec<TreeNode>, usize) {
+/// The flat, depth-ordered `TreeItem`s as Kit's nested items keyed by path,
+/// with the folders in `open` expanded.
+fn tree_nodes(items: &[TreeItem], open: &[String]) -> Vec<Node> {
+    fn build(items: &[TreeItem], from: usize, depth: u32, open: &[String]) -> (Vec<Node>, usize) {
         let mut out = Vec::new();
         let mut index = from;
         while index < items.len() && items[index].depth >= depth {
@@ -3967,22 +2702,21 @@ fn tree_nodes(items: &[TreeItem]) -> Vec<TreeNode> {
                 index += 1;
                 continue;
             }
-            let mut node = TreeNode::new(item.path.clone(), item.name.clone()).icon(if item.dir {
-                IconName::Folder
-            } else {
-                IconName::File
-            });
+            let mut node = Node::new(item.path.clone(), item.name.clone());
             index += 1;
             if item.dir {
-                let (children, next) = build(items, index, depth + 1);
-                node = node.children(children);
+                let (children, next) = build(items, index, depth + 1, open);
+                node = node
+                    .children(children)
+                    .folder(true)
+                    .expanded(open.contains(&item.path));
                 index = next;
             }
             out.push(node);
         }
         (out, index)
     }
-    build(items, 0, 0).0
+    build(items, 0, 0, open).0
 }
 
 /// Folders to show open: every one above the open file, so it is visible.
@@ -4022,31 +2756,6 @@ fn relative_label(root: &str, path: &str) -> String {
         .unwrap_or_else(|_| path.to_string())
 }
 
-/// Command output the pointer can select and copy, in the same frame
-/// `text_block` draws. `clean` already had its ANSI codes stripped by the
-/// caller's cache; the clone is a refcount bump.
-fn output_block(id: &str, clean: &SharedString) -> impl IntoElement + use<> {
-    let theme = theme();
-    div()
-        .p_3()
-        .rounded_md()
-        .bg(theme.raised)
-        .border_1()
-        .border_color(theme.border)
-        .text_xs()
-        .text_color(theme.text)
-        .child(SelectableText::new(
-            SharedString::from(id.to_string()),
-            if clean.is_empty() {
-                SharedString::from(" ")
-            } else {
-                clean.clone()
-            },
-        ))
-}
-
-/// The stripped form of `source`, computed on first use. Every site that
-/// changes `source` clears `cache`.
 fn clean_output(cache: &mut Option<SharedString>, source: &str) -> SharedString {
     cache
         .get_or_insert_with(|| SharedString::from(ns_ui::strip_ansi(source)))
@@ -4088,61 +2797,6 @@ fn split_frontmatter(text: &str) -> (Vec<(String, String)>, String) {
     (rows, body.to_string())
 }
 
-fn metadata_table(rows: &[(String, String)]) -> gpui::AnyElement {
-    let theme = theme();
-    let last = rows.len().saturating_sub(1);
-    let mut table = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .overflow_hidden()
-        .text_color(theme.text);
-    // Keys such as `disable-model-invocation` need ~180px at this size. When
-    // the pane is too narrow for key and value side by side, the key sits above.
-    let stacked = detail_content_width() < 420.;
-    for (index, (key, value)) in rows.iter().enumerate() {
-        let mut key_cell = div()
-            .id(SharedString::from(format!("meta-key-{index}")))
-            .p_2()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted)
-            .child(key.clone());
-        key_cell = if stacked {
-            key_cell.pb_0()
-        } else {
-            key_cell.w(px(184.)).flex_shrink_0()
-        };
-        if key.chars().count() > 22 {
-            key_cell = key_cell.tooltip(Tooltip::text(key.clone()));
-        }
-        table = table.child(
-            div()
-                .w_full()
-                .flex()
-                .when(stacked, |row| row.flex_col())
-                .when(!stacked, |row| row.items_start())
-                .when(index != last, |row| {
-                    row.border_b_1().border_color(theme.border)
-                })
-                .child(key_cell)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .p_2()
-                        .text_sm()
-                        .text_color(theme.text)
-                        .child(value.clone()),
-                ),
-        );
-    }
-    table.into_any_element()
-}
-
 fn markdown_with_metadata(content: &str) -> (Option<Vec<(String, String)>>, String) {
     let (rows, body) = split_frontmatter(content);
     if rows.is_empty() {
@@ -4152,226 +2806,12 @@ fn markdown_with_metadata(content: &str) -> (Option<Vec<(String, String)>>, Stri
     }
 }
 
-fn file_body(
-    path: &str,
-    content: &str,
-    markdown: &mut Option<MarkdownCache>,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::AnyElement {
-    if path.ends_with(".md") {
-        let (metadata, body) = markdown_with_metadata(content);
-        let cached = markdown
-            .as_ref()
-            .is_some_and(|cache| cache.path == path && cache.body == body);
-        if !cached {
-            let view = markdown_view::markdown_entity(body.clone(), cx);
-            *markdown = Some(MarkdownCache {
-                path: path.to_string(),
-                body,
-                view,
-            });
-        }
-        let view = markdown.as_ref().map(|cache| cache.view.clone()).unwrap();
-        let mut content = div().id("skill-content").w_full().flex().flex_col().gap_3();
-        if let Some(rows) = metadata {
-            content = content.child(metadata_table(&rows));
-        }
-        content.child(view).into_any_element()
-    } else {
-        div()
-            .id("skill-content")
-            .w_full()
-            .overflow_x_scroll()
-            .child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(theme().raised)
-                    .border_1()
-                    .border_color(theme().border)
-                    .text_xs()
-                    .text_color(theme().text)
-                    .child(SelectableText::new(
-                        SharedString::from(format!("skill-text-{path}")),
-                        if path.is_empty() {
-                            "Select a file".to_string()
-                        } else {
-                            content.to_string()
-                        },
-                    )),
-            )
-            .into_any_element()
-    }
-}
-
-/// Tree of the skill folder beside the open file. `SKILL.md` opens until a
-/// row is picked. The tree and the default file's preview come from the
-/// selection's [`SkillFilesCache`]; the stored preview is used only when it
-/// still matches. The caller fixes the section height; the preview scrolls
-/// natively inside it.
-fn skill_files(
-    files: &SkillFilesCache,
-    current: &str,
-    preview: &str,
-    file_scroll: &ScrollHandle,
-    tree_scroll: &ScrollHandle,
-    markdown: &mut Option<MarkdownCache>,
-    cx: &mut Context<SyncaWindow>,
-) -> impl IntoElement + use<> {
-    let (root, items, default_open, default_preview) = (
-        files.root.as_deref().unwrap_or(""),
-        &files.items,
-        &files.default_open,
-        &files.default_preview,
-    );
-    let theme = theme();
-    let open = chosen_file(root, current, items);
-    let content = if !open.is_empty() && current == open && !preview.is_empty() {
-        preview.to_string()
-    } else if open.is_empty() {
-        "Select a file".to_string()
-    } else if open == default_open.as_str() {
-        default_preview.to_string()
-    } else {
-        read_preview(&open)
-    };
-    let label = if open.is_empty() {
-        "No file".to_string()
-    } else {
-        relative_label(root, &open)
-    };
-    let reveal = open.clone();
-    let nodes = tree_nodes(items);
-    // Under 640pt of content the tree sits above the preview. Wider panes put
-    // them side by side, and the tree grows with the pane.
-    let layout = detail_layout(detail_content_width());
-    let stacked = layout.files_stacked;
-    let folders = open_folders(root, &open, items);
-    let visible = visible_tree_paths(items, &folders);
-    let tree_scroll = tree_scroll.clone();
-    let tree = div()
-        .id("skill-tree-scroll")
-        .when(stacked, |tree| tree.w_full().h(px(layout.tree_h)))
-        .when(!stacked, |tree| tree.w(px(layout.tree_w)).h_full())
-        .flex_shrink_0()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.panel)
-        .py_1()
-        .overflow_y_scroll()
-        .track_scroll(&tree_scroll)
-        .on_scroll_wheel({
-            let handle = tree_scroll.clone();
-            move |event, window, cx| contain_scroll(&handle, event, window, cx)
-        })
-        .child(if items.is_empty() {
-            InlineMessage::new(Severity::Info, "No files").into_any_element()
-        } else {
-            Tree::new("skill-tree", nodes)
-                .h(px(visible.len() as f32 * TREE_ROW_H))
-                .open(folders.clone())
-                .selected([open.clone()])
-                .on_select({
-                    let window = cx.entity().downgrade();
-                    let folders: std::collections::HashSet<String> = items
-                        .iter()
-                        .filter(|item| item.dir)
-                        .map(|item| item.path.clone())
-                        .collect();
-                    let paths: Vec<String> = visible.into_iter().map(str::to_string).collect();
-                    let scroll = tree_scroll.clone();
-                    move |keys, _, cx| {
-                        let Some(path) = keys.first().map(|key| key.to_string()) else {
-                            return;
-                        };
-                        if let Some(index) = paths.iter().position(|item| item == &path) {
-                            scroll
-                                .set_offset(gpui::point(px(0.), px(-(index as f32) * TREE_ROW_H)));
-                        }
-                        if folders.contains(&path) {
-                            return;
-                        }
-                        window
-                            .update(cx, |this, cx| {
-                                this.file_preview = read_preview(&path);
-                                this.file_path = path.clone();
-                                this.file_scroll = ScrollHandle::new();
-                                cx.notify();
-                            })
-                            .ok();
-                    }
-                })
-                .into_any_element()
-        });
-    div()
-        .h_full()
-        .flex()
-        .when(stacked, |row| row.flex_col())
-        .gap_3()
-        .child(tree)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .min_h(px(0.))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .h(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted)
-                                .child(label),
-                        )
-                        .when(!reveal.is_empty(), |row| {
-                            let path = reveal.clone();
-                            row.child(icon_button(
-                                "file-reveal",
-                                "reveal",
-                                "Reveal",
-                                IconTone::Quiet,
-                                cx.listener(move |_, _, _, _| ns_ui::reveal(&path)),
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .id("file-scroll")
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .track_scroll(file_scroll)
-                        .on_scroll_wheel({
-                            let handle = file_scroll.clone();
-                            move |event, window, cx| contain_scroll(&handle, event, window, cx)
-                        })
-                        .child(file_body(&open, &content, markdown, cx)),
-                ),
-        )
-}
-
 /// Stop a wheel only while the nested scroller can still move that way.
 ///
 /// GPUI applies the delta first. This bubble listener then keeps the event
 /// when the scroller was not already at that end, so the parent stays still.
 /// At the end, the event continues and the parent scroller moves.
-fn contain_scroll(
-    handle: &ScrollHandle,
-    event: &gpui::ScrollWheelEvent,
-    window: &Window,
-    cx: &mut App,
-) {
+fn contain_scroll(handle: &ScrollHandle, event: &gpui::ScrollEvent, window: &Window, cx: &mut App) {
     let delta = event.delta.pixel_delta(window.line_height());
     let offset = handle.offset();
     let max = handle.max_offset();
@@ -4398,351 +2838,6 @@ fn wheel_stays(offset: f32, max: f32, delta: f32) -> bool {
     } else {
         before < -0.5
     }
-}
-
-/// Ely tree rows use the medium control height at standard density.
-const TREE_ROW_H: f32 = 28.;
-
-/// Paths currently shown in the file tree, in row order. A row is shown when
-/// every folder above it is open.
-fn visible_tree_paths<'a>(items: &'a [TreeItem], open: &[String]) -> Vec<&'a str> {
-    let open: std::collections::HashSet<&str> = open.iter().map(String::as_str).collect();
-    let mut ancestors: Vec<&str> = Vec::new();
-    let mut shown = Vec::new();
-    for item in items {
-        while ancestors.len() > item.depth as usize {
-            ancestors.pop();
-        }
-        if ancestors.iter().all(|path| open.contains(path)) {
-            shown.push(item.path.as_str());
-        }
-        if item.dir {
-            ancestors.push(item.path.as_str());
-        }
-    }
-    shown
-}
-
-fn activity_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    body = body.w_full().min_w(px(0.));
-    let open = window.activity_open;
-    body = body.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(quiet_button(
-                "clear-activity",
-                "trash",
-                "Clear Activity",
-                cx.listener(|this, _, _, cx| {
-                    this.ask_for(
-                        "Clear the activity log?",
-                        "The command history file is emptied.",
-                        "Clear",
-                        Pending::ClearActivity,
-                        cx,
-                    );
-                }),
-            ))
-            .child(quiet_button(
-                "activity-earlier",
-                "history",
-                "Earlier",
-                cx.listener(|this, _, _, cx| {
-                    this.activity_limit = this.activity_limit.saturating_add(40).min(400);
-                    this.load_activity();
-                    cx.notify();
-                }),
-            )),
-    );
-    if window.activity.is_empty() {
-        body = body.child(
-            EmptyState::new("activity-empty", IconName::History, "No commands yet")
-                .body("A sync, install, or update shows up here."),
-        );
-    }
-    let theme = theme();
-    // Borrowed rows: only the small per-row strings are cloned, never the
-    // collapsed output of the whole log.
-    for entry in &window.activity {
-        let id = entry.id;
-        let shown = open == Some(id);
-        let command = entry.command.clone();
-        body = body.child(
-            div()
-                .w_full()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .py_1()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().child(format!(
-                    "{}  {}  exit {}",
-                    entry.status,
-                    shown_scope(&entry.scope),
-                    entry.exit
-                )))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("act-{id}")))
-                        .w_full()
-                        .min_w(px(0.))
-                        .h(px(26.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .overflow_hidden()
-                        .rounded_md()
-                        .bg(theme.raised)
-                        .border_1()
-                        .border_color(theme.border)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(theme.hover).border_color(theme.accent))
-                        .child(div().flex_shrink_0().child(icon("history")))
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .flex_1()
-                                .truncate()
-                                .text_xs()
-                                .child(command),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.activity_open = if this.activity_open == Some(id) {
-                                None
-                            } else {
-                                Some(id)
-                            };
-                            cx.notify();
-                        })),
-                ),
-        );
-        if shown && !entry.output.is_empty() {
-            body = body.child(output_block(
-                &format!("activity-out-{}", entry.id),
-                &SharedString::from(ns_ui::strip_ansi(&entry.output)),
-            ));
-        }
-    }
-    body
-}
-
-fn settings_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    body = body.child(section_label("Updates"));
-    if window.update_text.is_empty() && !window.busy {
-        body = body.child(InlineMessage::new(
-            Severity::Info,
-            "Check whether synca is already up to date.",
-        ));
-    }
-    let version = if window.version.is_empty() {
-        "unknown".to_string()
-    } else {
-        window.version.clone()
-    };
-    body = body.child(field("Installed", version));
-    if !window.update_text.is_empty() {
-        let clean = clean_output(&mut window.update_clean, &window.update_text);
-        body = body.child(output_block("update-out", &clean));
-    }
-    body = body.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .pt_1()
-            .child(quiet_button(
-                "check-update",
-                "refresh",
-                "Check for updates",
-                cx.listener(|this, _, _, cx| {
-                    this.run(
-                        vec!["update".into(), "--check".into(), "--json".into()],
-                        "ok",
-                        cx,
-                        After::Update,
-                    );
-                }),
-            ))
-            .when(!window.update_url.is_empty(), |row| {
-                let url = window.update_url.clone();
-                row.child(quiet_button(
-                    "open-release-settings",
-                    "reveal",
-                    "Open release page",
-                    cx.listener(move |_, _, _, _| {
-                        ns_ui::open_url(&url);
-                    }),
-                ))
-            })
-            .when(window.update_ready, |row| {
-                row.child(button(
-                    "install-update",
-                    "download",
-                    "Install update",
-                    cx.listener(|this, _, _, cx| {
-                        this.ask_for(
-                            "Install the synca update?",
-                            "This replaces the synca binary on this machine.",
-                            "Install",
-                            Pending::InstallUpdate,
-                            cx,
-                        );
-                    }),
-                ))
-            }),
-    );
-    providers::section(window, body, cx)
-}
-
-fn install_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let theme = theme();
-    let source_kind = window.skill_source_kind;
-    let browse = source_kind == SkillSourceKind::Local;
-    body = body
-        .child(section_label("Source"))
-        .child(segmented(
-            "skill-source-kind",
-            [
-                ("local", "Local folder", "folder"),
-                ("remote", "Remote Git", "globe"),
-                ("skills-sh", "Skills.sh link", "skill"),
-                ("json", "JSON", "file"),
-            ],
-            match source_kind {
-                SkillSourceKind::Local => "local",
-                SkillSourceKind::Remote => "remote",
-                SkillSourceKind::SkillsSh => "skills-sh",
-                SkillSourceKind::Json => "json",
-            },
-            cx.listener(|this, value: &SharedString, _, cx| {
-                this.skill_source_kind = match value.as_ref() {
-                    "remote" => SkillSourceKind::Remote,
-                    "skills-sh" => SkillSourceKind::SkillsSh,
-                    "json" => SkillSourceKind::Json,
-                    _ => SkillSourceKind::Local,
-                };
-                cx.notify();
-            }),
-        ))
-        .child(text_field("skill-source", &window.source_input))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(match source_kind {
-                    SkillSourceKind::Local => "Folder containing SKILL.md.",
-                    SkillSourceKind::Remote => "GitHub, GitLab, or git URL. Cloned temporarily for preview and install.",
-                    SkillSourceKind::SkillsSh => "Paste the repository URL from skills.sh. The CLI resolves the remote repository.",
-                    SkillSourceKind::Json => r#"JSON descriptor, for example {"source":"owner/repo"}."#,
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .pt_2()
-                .child(button(
-                    "preview-install",
-                    "eye",
-                    "Preview install",
-                    cx.listener(|this, _, _, cx| this.preview_install(cx)),
-                ))
-                .when(browse, |row| {
-                    row.child(quiet_button(
-                        "browse-skill",
-                        "folder",
-                        "Choose folder",
-                        cx.listener(|_this, _, _, cx| {
-                            cx.spawn(async move |this, cx| {
-                                let picked = cx
-                                    .background_spawn(async {
-                                        ns_ui::choose_folder("Choose a skill folder")
-                                    })
-                                    .await;
-                                this.update(cx, |this, cx| {
-                                    if let Some(path) = picked {
-                                        this.source = path.trim_end_matches('/').to_string();
-                                        this.source_input.update(cx, |input, cx| {
-                                            input.set_text(this.source.clone(), cx);
-                                        });
-                                        cx.notify();
-                                    }
-                                })
-                                .ok();
-                            })
-                            .detach();
-                        }),
-                    ))
-                }),
-        );
-    body
-}
-
-fn update_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let clean = clean_output(&mut window.update_clean, &window.update_text);
-    body = body.child(output_block("update-out", &clean));
-    let url = window.update_url.clone();
-    if !url.is_empty() {
-        body = body.child(quiet_button(
-            "open-release",
-            "reveal",
-            "Open release page",
-            cx.listener(move |_, _, _, _| {
-                ns_ui::open_url(&url);
-            }),
-        ));
-    }
-    body = body.child(quiet_button(
-        "check-again",
-        "refresh",
-        "Check again",
-        cx.listener(|this, _, _, cx| {
-            this.run(
-                vec!["update".into(), "--check".into(), "--json".into()],
-                "ok",
-                cx,
-                After::Update,
-            );
-        }),
-    ));
-    if window.update_ready {
-        body = body.child(button(
-            "install-update",
-            "download",
-            "Install Update",
-            cx.listener(|this, _, _, cx| {
-                this.ask_for(
-                    "Install the synca update?",
-                    "This replaces the synca binary on this machine.",
-                    "Install",
-                    Pending::InstallUpdate,
-                    cx,
-                );
-            }),
-        ));
-    }
-    body
 }
 
 fn read_preview(path: &str) -> String {
@@ -4792,208 +2887,6 @@ fn read_preview(path: &str) -> String {
     } else {
         text
     }
-}
-
-fn mcp_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let theme = theme();
-    let transport = window.mcp_transport_kind;
-    let remote = transport != McpTransportKind::Stdio;
-    body = body
-        .child(section_label("Identity"))
-        .child(text_field("mcp-name", &window.name_input))
-        .child(section_label("Connection"))
-        .child(tab_strip_equal(
-            "mcp-transport",
-            [
-                ("stdio", "terminal", "Local"),
-                ("http", "globe", "HTTP"),
-                ("sse", "server", "SSE"),
-                ("json", "file", "JSON"),
-            ],
-            match transport {
-                McpTransportKind::Stdio => "stdio",
-                McpTransportKind::Http => "http",
-                McpTransportKind::Sse => "sse",
-                McpTransportKind::Json => "json",
-            },
-            cx.listener(|this, value: &SharedString, _, cx| {
-                this.mcp_transport_kind = match value.as_ref() {
-                    "http" => McpTransportKind::Http,
-                    "sse" => McpTransportKind::Sse,
-                    "json" => McpTransportKind::Json,
-                    _ => McpTransportKind::Stdio,
-                };
-                this.mcp_transport = value.to_string();
-                cx.notify();
-            }),
-        ))
-        .when(transport == McpTransportKind::Json, |body| {
-            body.child(section_label("JSON config"))
-                .child(text_field("mcp-json-config", &window.mcp_config_input))
-        })
-        .when(transport != McpTransportKind::Json && !remote, |body| {
-            body.child(section_label("Command"))
-                .child(text_field("mcp-command", &window.command_input))
-        })
-        .when(transport != McpTransportKind::Json && remote, |body| {
-            body.child(section_label("Endpoint URL"))
-                .child(text_field("mcp-url", &window.url_input))
-        })
-        .when(transport != McpTransportKind::Json, |body| {
-            body.child(
-                div()
-                    .id("mcp-env-label")
-                    .tooltip(Tooltip::text(
-                        "One KEY=VALUE per line. Values are never shown in plans, logs or the detail pane.",
-                    ))
-                    .child(section_label("Environment (KEY=VALUE per line)")),
-            )
-            .child(text_field("mcp-env", &window.mcp_env_input))
-            .child(
-                div()
-                    .id("mcp-headers-label")
-                    .tooltip(Tooltip::text(
-                        "One NAME=VALUE per line, for remote servers that need them. Values are never shown in plans, logs or the detail pane.",
-                    ))
-                    .child(section_label("Headers (NAME=VALUE per line)")),
-            )
-            .child(text_field("mcp-headers", &window.mcp_headers_input))
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pt_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.text)
-                        .child("Enabled for agent sync"),
-                )
-                .child(quiet_button_md(
-                    "mcp-enabled",
-                    if window.mcp_enabled {
-                        "toggle-right"
-                    } else {
-                        "toggle-left"
-                    },
-                    if window.mcp_enabled {
-                        "Enabled"
-                    } else {
-                        "Disabled"
-                    },
-                    cx.listener(|this, _, _, cx| {
-                        this.mcp_enabled = !this.mcp_enabled;
-                        cx.notify();
-                    }),
-                )),
-        )
-        .child(button(
-            "preview-mcp",
-            "eye",
-            "Preview configuration",
-            cx.listener(|this, _, _, cx| this.preview_mcp(cx)),
-        ));
-    body
-}
-
-fn plan_body(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    if let Some(output) = window.plan.as_ref().map(|plan| plan.output.as_str())
-        && window.plan_clean.is_none()
-    {
-        let clean = ns_ui::strip_ansi(output);
-        window.plan_clean = Some(SharedString::from(clean));
-    }
-    let Some(plan) = window.plan.as_ref() else {
-        return body.child(
-            EmptyState::new("plan-empty", IconName::ListChecks, "No plan yet")
-                .body("Preview a sync, an install, or an MCP change first."),
-        );
-    };
-    body = body.child(field("Plan", plan.title.clone()));
-    for (kind, count) in &plan.chips {
-        body = body.child(field(kind, count.to_string()));
-    }
-    if !plan.notes.is_empty() {
-        let theme = theme();
-        let mut notes = div().flex().flex_col().gap_1().pt_1();
-        for note in &plan.notes {
-            notes = notes.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child(SharedString::from(note.clone())),
-            );
-        }
-        body = body.child(section_label("Notes")).child(notes);
-    }
-    for (index, conflict) in plan.conflicts.iter().enumerate() {
-        let label = format!(
-            "{} {}",
-            if conflict.skill { "skill" } else { "mcp" },
-            conflict.key
-        );
-        body = body.child(div().pt_1().child(label.clone()));
-        for policy in [Policy::Skip, Policy::KeepSource, Policy::KeepTarget] {
-            let marked = if conflict.policy == policy {
-                format!("{} ●", policy.label())
-            } else {
-                policy.label().into()
-            };
-            let policy_icon = match policy {
-                Policy::Skip => "forget",
-                Policy::KeepSource => "file",
-                Policy::KeepTarget => "folder",
-            };
-            body = body.child(quiet_button(
-                SharedString::from(format!("pol-{index}-{}", policy.as_str())),
-                policy_icon,
-                marked,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(plan) = this.plan.as_mut()
-                        && let Some(item) = plan.conflicts.get_mut(index)
-                    {
-                        item.policy = policy;
-                    }
-                    cx.notify();
-                }),
-            ));
-        }
-    }
-    let nothing = matches!(plan.apply, Apply::Update(_) | Apply::Restore)
-        && plan.chips.is_empty()
-        && plan.conflicts.is_empty();
-    body = if nothing {
-        body.child(InlineMessage::new(
-            Severity::Info,
-            "Nothing to apply. Everything is up to date.",
-        ))
-    } else {
-        let tip = format!("Apply this plan: {}", plan.title);
-        body.child(tipped_button(
-            "apply",
-            Some("check"),
-            "Apply",
-            tip,
-            ButtonVariant::Primary,
-            false,
-            cx.listener(|this, _, _, cx| this.apply_plan(cx)),
-        ))
-    };
-    let clean = window
-        .plan_clean
-        .clone()
-        .unwrap_or_else(|| SharedString::from(""));
-    body.child(div().pt_2().child(output_block("plan-out", &clean)))
 }
 
 /// The CLI prints `null` for a missing description. `#[serde(default)]` only
@@ -5649,355 +3542,14 @@ fn updatable_keys(entries: &[Entry], keys: &[String], kind: Kind) -> Vec<String>
         .collect()
 }
 
-/// Outline Remove for the detail pane. Confirms, then deletes the canonical
-/// copy and every agent link for the current selection of this kind.
-fn remove_button(
-    id: &'static str,
-    kind: Kind,
-    tip: &'static str,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::AnyElement {
-    tipped_button(
-        id,
-        Some("trash"),
-        "Remove…",
-        tip,
-        ButtonVariant::Outline,
-        false,
-        cx.listener(move |this, _, _, cx| {
-            let keys = this.target_keys(kind);
-            if !keys.is_empty() {
-                this.ask_remove(keys, kind, cx);
-            }
-        }),
-    )
-}
-
-/// One menu row that confirms a full delete of the selection.
-fn remove_menu_item(
-    entity: Entity<SyncaWindow>,
-    kind: Kind,
-    keys: Vec<String>,
-    label: String,
-) -> ElyMenuItem {
-    ElyMenuItem::new(label)
-        .icon(IconName::Trash2)
-        .on_click(move |_, app| {
-            let keys = keys.clone();
-            entity.update(app, |this, cx| this.ask_remove(keys, kind, cx));
-        })
-}
-
-/// The right-click menu for one row. When the row sits inside the bulk
-/// selection, the items act on every selected entry of the row's kind; alone,
-/// they act on the row.
-fn row_menu_for(
-    index: usize,
-    entry: &Entry,
-    entries: &[Entry],
-    keys: Vec<String>,
-    cx: &mut Context<SyncaWindow>,
-) -> ElyMenu {
-    let kind = entry.kind;
-    let count = keys.len();
-    let one = count == 1;
-    let target = if kind == Kind::Skill {
-        Target::Skills
-    } else {
-        Target::Mcp
-    };
-    let entity = cx.entity();
-    let mut menu = ElyMenu::new().item({
-        let show = entity.clone();
-        ElyMenuItem::new("Show detail")
-            .icon(IconName::Eye)
-            .on_click(move |_, app| show.update(app, |this, cx| this.show_row(index, cx)))
-    });
-    let sync_label = if one {
-        "Sync this".to_string()
-    } else {
-        format!("Sync {count} selected…")
-    };
-    let sync_keys = keys.clone();
-    menu = menu.item({
-        let sync = entity.clone();
-        ElyMenuItem::new(sync_label)
-            .icon(IconName::Repeat)
-            .on_click(move |_, app| {
-                sync.update(app, |this, cx| {
-                    if one {
-                        let key = sync_keys[0].clone();
-                        this.plan_sync(target, Some(key), cx);
-                    } else {
-                        this.ask_sync_many(target, sync_keys.clone(), cx);
-                    }
-                })
-            })
-    });
-    let update_keys = updatable_keys(entries, &keys, kind);
-    if !update_keys.is_empty() {
-        let update_label = if update_keys.len() == 1 {
-            "Update".to_string()
-        } else if kind == Kind::Skill {
-            format!("Update {} skills…", update_keys.len())
-        } else {
-            format!("Update {} MCPs…", update_keys.len())
-        };
-        menu = menu.item({
-            let update = entity.clone();
-            ElyMenuItem::new(update_label)
-                .icon(IconName::RefreshCw)
-                .on_click(move |_, app| {
-                    update.update(app, |this, cx| {
-                        if kind == Kind::Skill {
-                            this.plan_updates(update_keys.clone(), cx);
-                        } else {
-                            this.plan_mcp_updates(update_keys.clone(), cx);
-                        }
-                    })
-                })
-        });
-    }
-    menu = menu.separator();
-    if kind != Kind::Skill {
-        let probe_label = if one {
-            "Probe tokens".to_string()
-        } else {
-            format!("Probe {count} MCPs…")
-        };
-        let probe_keys = keys.clone();
-        menu = menu.item({
-            let probe = entity.clone();
-            ElyMenuItem::new(probe_label)
-                .icon(IconName::Gauge)
-                .on_click(move |_, app| {
-                    probe.update(app, |this, cx| this.probe_mcp(probe_keys.clone(), cx));
-                })
-        });
-    }
-    let remove_label = if one {
-        "Remove…".to_string()
-    } else if kind == Kind::Skill {
-        format!("Remove {count} skills…")
-    } else {
-        format!("Remove {count} MCPs…")
-    };
-    menu = menu.item(remove_menu_item(entity, kind, keys.clone(), remove_label));
-    let copy_keys = keys.join("\n");
-    menu = menu
-        .item(
-            ElyMenuItem::new(if one { "Copy key" } else { "Copy keys" })
-                .icon(IconName::Copy)
-                .on_click(move |_, _| {
-                    ns_ui::copy_text(&copy_keys);
-                }),
-        )
-        .separator();
-    if let Some(path) = entry.paths.first().cloned() {
-        menu = menu
-            .item({
-                let copy = path.clone();
-                ElyMenuItem::new("Copy path")
-                    .icon(IconName::Copy)
-                    .on_click(move |_, _| {
-                        ns_ui::copy_text(&copy);
-                    })
-            })
-            .item({
-                let reveal = path.clone();
-                ElyMenuItem::new("Reveal in Finder")
-                    .icon(IconName::FolderOpen)
-                    .on_click(move |_, _| {
-                        ns_ui::reveal(&reveal);
-                    })
-            });
-    }
-    menu
-}
-
-fn inventory_heading(
-    title: &str,
-    count: usize,
-    note: &Option<SharedString>,
-    tokens: Option<usize>,
-    kind: Kind,
-) -> impl IntoElement {
-    let theme = theme();
-    let total = match tokens {
-        Some(tokens) => format!("{count} · {}", format_tokens(tokens)),
-        None => count.to_string(),
-    };
-    let tip = match tokens {
-        Some(_) if kind == Kind::Mcp => {
-            format!("{title}: {total} tokens (probed where available, config estimates otherwise)")
-        }
-        Some(_) => format!("{title}: {total} estimated tokens"),
-        None => format!("{title}: {count} shown"),
-    };
-    div()
-        .id(SharedString::from(format!("heading-{title}")))
-        .flex_shrink_0()
-        .w_full()
-        .h(px(SIDEBAR_SECTION_H))
-        .px(px(SIDEBAR_INSET + 8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .text_color(theme.muted)
-        .tooltip(Tooltip::text(tip))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(11.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.to_uppercase()),
-        )
-        .children(note.as_ref().map(|text| {
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(theme.warn)
-                .child(text.clone())
-        }))
-        .child(div().flex_none().text_size(px(11.)).child(total))
-}
-
-fn table_head(
-    kind: Kind,
-    sort: ListSort,
-    columns: ListColumns,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let prefix = if kind == Kind::Skill { "skills" } else { "mcp" };
-    div().flex_shrink_0().w_full().h(px(TABLE_HEAD_H)).child(
-        div()
-            .mx(px(SIDEBAR_INSET))
-            .h_full()
-            .pl(px(8.))
-            .pr(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(div().w(px(16.)).flex_none())
-            .child(sort_head(
-                format!("sort-{prefix}-name"),
-                kind,
-                SortColumn::Name,
-                sort,
-                HeadAlign::Start,
-                None,
-                cx,
-            ))
-            .children(columns.origin.then(|| {
-                sort_head(
-                    format!("sort-{prefix}-origin"),
-                    kind,
-                    SortColumn::Origin,
-                    sort,
-                    HeadAlign::Center,
-                    Some(COL_ORIGIN_W),
-                    cx,
-                )
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(px(COL_DOT_W)).flex_none())
-                    .child(sort_head(
-                        format!("sort-{prefix}-sync"),
-                        kind,
-                        SortColumn::Sync,
-                        sort,
-                        HeadAlign::End,
-                        Some(COL_SYNC_W),
-                        cx,
-                    ))
-                    .children(columns.tokens.then(|| {
-                        sort_head(
-                            format!("sort-{prefix}-tokens"),
-                            kind,
-                            SortColumn::Tokens,
-                            sort,
-                            HeadAlign::End,
-                            Some(COL_TOKEN_W),
-                            cx,
-                        )
-                    })),
-            ),
-    )
-}
-
-/// How a sort header lines up with the cells under it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HeadAlign {
-    Start,
-    Center,
-    End,
-}
-
-fn sort_head(
-    id: String,
-    kind: Kind,
-    column: SortColumn,
-    sort: ListSort,
-    align: HeadAlign,
-    width: Option<f32>,
-    cx: &mut Context<SyncaWindow>,
-) -> impl IntoElement {
-    let theme = theme();
-    let active = sort.column == column;
-    let mut head = div()
-        .id(SharedString::from(id))
-        .h_full()
-        .flex()
-        .text_size(px(11.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(if active { theme.text } else { theme.muted })
-        .cursor_pointer()
-        .tooltip(Tooltip::text(sort_tip(column, sort, kind)))
-        .hover(move |style| style.text_color(theme.accent))
-        .on_click(cx.listener(move |this, _, _, cx| this.set_sort(kind, column, cx)))
-        .child(sort_label(column, sort));
-    head = match align {
-        HeadAlign::Start => {
-            head = head.items_center().justify_start();
-            if let Some(width) = width {
-                head.w(px(width)).flex_none()
-            } else {
-                head.flex_1().min_w(px(0.))
-            }
-        }
-        HeadAlign::Center => head
-            .items_center()
-            .justify_center()
-            .w(px(width.unwrap_or(COL_ORIGIN_W)))
-            .flex_none(),
-        HeadAlign::End => head
-            .items_center()
-            .justify_end()
-            .w(px(width.unwrap_or(0.)))
-            .flex_none(),
-    };
-    head
-}
-
-fn sort_label(column: SortColumn, sort: ListSort) -> String {
-    let name = match column {
+/// The column head's label.
+fn sort_name(column: SortColumn) -> &'static str {
+    match column {
         SortColumn::Name => "Name",
         SortColumn::Origin => "Origin",
         SortColumn::Sync => "Sync",
         SortColumn::Tokens => "Tokens",
         SortColumn::None => "",
-    };
-    if sort.column == column {
-        format!("{name} {}", if sort.ascending { "↑" } else { "↓" })
-    } else {
-        name.to_string()
     }
 }
 
@@ -6029,254 +3581,6 @@ fn sort_tip(column: SortColumn, sort: ListSort, kind: Kind) -> String {
     }
 }
 
-fn metric_cells(
-    index: usize,
-    origin: Option<(engine::Origin, SharedString)>,
-    mismatch: bool,
-    status: SharedString,
-    sync: SharedString,
-    tokens: SharedString,
-    columns: ListColumns,
-) -> gpui::Div {
-    let theme = theme();
-    let mut dot = div()
-        .id(SharedString::from(format!("row-dot-{index}")))
-        .w(px(COL_DOT_W))
-        .h(px(COL_DOT_W))
-        .flex_none()
-        .rounded_full();
-    if mismatch {
-        dot = dot.bg(theme.warn).tooltip(Tooltip::text(status));
-    }
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .text_xs()
-        .text_color(theme.muted)
-        .children(columns.origin.then(|| origin_cell(index, origin)))
-        .child(dot)
-        .child(metric_text(sync, COL_SYNC_W))
-        .children(columns.tokens.then(|| metric_text(tokens, COL_TOKEN_W)))
-}
-
-/// The `remote` / `local` badge of a row inside its fixed column. Skills
-/// badge by source, MCP servers by transport; rows without an origin keep
-/// the empty column.
-fn origin_cell(index: usize, origin: Option<(engine::Origin, SharedString)>) -> gpui::Div {
-    let cell = div()
-        .w(px(COL_ORIGIN_W))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center();
-    let Some((origin, tip)) = origin else {
-        return cell;
-    };
-    let theme = theme();
-    let remote = origin == engine::Origin::Remote;
-    cell.child(
-        div()
-            .id(SharedString::from(format!("row-origin-{index}")))
-            .px(px(4.))
-            .rounded_sm()
-            .text_size(px(10.))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .bg(if remote { theme.selected } else { theme.raised })
-            .text_color(if remote { theme.accent } else { theme.muted })
-            .tooltip(Tooltip::text(tip))
-            .child(origin.label()),
-    )
-}
-
-/// The badge near a skill's or MCP server's title in the detail pane.
-fn detail_origin_badge(index: usize, entry: &Entry) -> gpui::AnyElement {
-    let tip = match entry.kind {
-        Kind::Mcp => engine::mcp_origin_tip(
-            entry.origin,
-            entry.source.as_deref(),
-            entry.source_type.as_deref(),
-            entry.source_version.as_deref(),
-        ),
-        Kind::Skill => engine::origin_tip(
-            entry.origin,
-            entry.source.as_deref(),
-            entry.source_type.as_deref(),
-        ),
-    };
-    div()
-        .id(SharedString::from(format!("detail-origin-{index}")))
-        .flex_none()
-        .tooltip(Tooltip::text(tip))
-        .child(chip(
-            entry.origin.label(),
-            if entry.origin == engine::Origin::Remote {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            },
-        ))
-        .into_any_element()
-}
-
-/// A labelled button with a tooltip on a wrapper, so a disabled button still
-/// explains itself.
-fn tipped_button(
-    id: impl Into<SharedString>,
-    glyph: Option<&'static str>,
-    label: impl Into<SharedString>,
-    tip: impl Into<SharedString>,
-    variant: ButtonVariant,
-    disabled: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::AnyElement {
-    let id: SharedString = id.into();
-    let tip: SharedString = tip.into();
-    let mut button = Button::new(ElementId::Name(id.clone()), label)
-        .variant(variant)
-        .size(ControlSize::Sm)
-        .disabled(disabled)
-        .on_click(on_click);
-    if let Some(glyph) = glyph {
-        button = button.icon(ns_ui::icon_name(glyph));
-    }
-    div()
-        .id(ElementId::Name(SharedString::from(format!("{id}-tip"))))
-        .flex_none()
-        .tooltip(Tooltip::text(tip))
-        .child(button)
-        .into_any_element()
-}
-
-fn metric_text(text: SharedString, width: f32) -> gpui::Div {
-    div()
-        .w(px(width))
-        .flex_none()
-        .flex()
-        .justify_end()
-        .child(text)
-}
-
-/// One sidebar table. Skills and MCP share the columns, so a name lines up
-/// with the same name in the other group. The heading shows the row count and
-/// the estimated token total. A warn dot marks a row that is out of sync; the
-/// slot stays reserved on healthy rows so the numbers do not shift.
-///
-/// `build` is the slice of `rows` this frame materializes; the rows outside it
-/// keep their height through spacers, so the scrollbar does not move.
-#[allow(clippy::too_many_arguments)]
-fn inventory_group(
-    mut list: gpui::Div,
-    kind: Kind,
-    title: &str,
-    empty: &'static str,
-    query: &str,
-    rows: &[usize],
-    note: &Option<SharedString>,
-    entries: &[Entry],
-    columns: ListColumns,
-    cache: &InventoryCache,
-    build: std::ops::Range<usize>,
-    selected: Option<usize>,
-    bulk: &BTreeSet<usize>,
-    paint_focus: bool,
-    row_menu: Option<(usize, u64, Point<gpui::Pixels>)>,
-    focused: bool,
-    focus: &FocusHandle,
-    cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let tokens_total = match kind {
-        Kind::Skill => cache.skills_tokens,
-        Kind::Mcp => cache.mcps_tokens,
-    };
-    list = list.child(inventory_heading(
-        title,
-        rows.len(),
-        note,
-        tokens_total,
-        kind,
-    ));
-    if rows.is_empty() {
-        let text = if query.trim().is_empty() {
-            SharedString::from(empty)
-        } else {
-            SharedString::from(format!(
-                "No {} match “{}”",
-                title.to_lowercase(),
-                query.trim()
-            ))
-        };
-        return list.child(sidebar_empty(text));
-    }
-    list = list.child(table_head(
-        kind,
-        match kind {
-            Kind::Skill => cache.skill_sort,
-            Kind::Mcp => cache.mcp_sort,
-        },
-        columns,
-        cx,
-    ));
-    let glyph = if kind == Kind::Skill { "skill" } else { "plug" };
-    let std::ops::Range { start, end } = build;
-    if start > 0 {
-        list = list.child(list_spacer(start));
-    }
-    for &index in &rows[start..end] {
-        let on = selected == Some(index);
-        let in_bulk = bulk.contains(&index);
-        let focus = focus.clone();
-        let (sync, tokens) = cache.counts[index].clone();
-        let row = sidebar_row(cache.ids[index].clone(), cache.titles[index].clone())
-            .icon(glyph)
-            .selected(paint_focus && in_bulk)
-            .kbd(focused && on)
-            .tooltip(cache.titles[index].clone(), Some(cache.meta[index].clone()))
-            .trailing(metric_cells(
-                index,
-                cache.origin[index].clone(),
-                cache.mismatch[index],
-                cache.status[index].clone(),
-                sync,
-                tokens,
-                columns,
-            ))
-            .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    focus.focus(window, cx);
-                    this.click_row(index, event.modifiers(), cx);
-                }),
-            );
-        let row = div()
-            .w_full()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.right_click_row(index, event.position, cx);
-                }),
-            )
-            .child(row);
-        let request = row_menu.and_then(|(row, number, at)| (row == index).then_some((number, at)));
-        let keys = if in_bulk {
-            keys_for_kind(entries, bulk, kind)
-        } else {
-            vec![entries[index].key.clone()]
-        };
-        let menu = row_menu_for(index, &entries[index], entries, keys, cx);
-        list = list.child(
-            ContextMenu::new(SharedString::from(format!("row-menu-{index}")), menu)
-                .manual(request)
-                .w_full()
-                .child(row),
-        );
-    }
-    if end < rows.len() {
-        list = list.child(list_spacer(rows.len() - end));
-    }
-    list
-}
-
 /// True while the editor column is showing a skill or MCP. The sidebar paints
 /// its selection only then. Settings and Activity replace that page. A plan
 /// dialog leaves the skill in place. The stored selection is unchanged.
@@ -6303,14 +3607,6 @@ fn rows_in_view(count: usize, top: f32, view: f32, seen: f32) -> std::ops::Range
         .ceil()
         .clamp(first as f32, count as f32) as usize;
     first..last
-}
-
-/// Keeps the place of the rows a frame did not build.
-fn list_spacer(rows: usize) -> gpui::Div {
-    div()
-        .w_full()
-        .flex_shrink_0()
-        .h(px(rows as f32 * SIDEBAR_ROW_H))
 }
 
 /// The reference the cache replaces: the per-frame computation this window
@@ -6403,29 +3699,6 @@ fn row_top(entries: &[Entry], query: &str, target: usize) -> f32 {
     y
 }
 
-fn rail(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Div {
-    let activity = window.panel == Panel::Activity;
-    let settings = window.panel == Panel::Settings;
-    ns_ui::settings_rail(
-        "rail-activity",
-        "history",
-        activity,
-        if activity {
-            "Hide Activity"
-        } else {
-            "Show Activity"
-        },
-        cx.listener(|this, _, _, cx| this.toggle_activity(cx)),
-        settings,
-        if settings {
-            "Hide Settings"
-        } else {
-            "Show Settings"
-        },
-        cx.listener(|this, _, _, cx| this.toggle_settings(cx)),
-    )
-}
-
 fn main() {
     ns_ui::use_tint(ns_ui::Tint::Synca);
     #[cfg(feature = "devtools")]
@@ -6456,6 +3729,8 @@ const DEV_COMMANDS: &[&str] = &[
     "updates",
     "perf",
     "sidebar",
+    "theme",
+    "pointer",
 ];
 
 #[cfg(feature = "devtools")]
@@ -6676,6 +3951,70 @@ fn dispatch_dev_drag(window: &mut Window, drag: (f32, f32, f32, f32), cx: &mut A
         PlatformInput::MouseUp(MouseUpEvent {
             button: MouseButton::Left,
             position: at(to_x, to_y),
+            modifiers: Default::default(),
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+/// What the pointer does at a point inside the window.
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy)]
+enum Pointer {
+    Move,
+    Click,
+    RightClick,
+    /// Points the content moves; negative goes down the page.
+    Wheel(f32),
+}
+
+/// Sends the event into this window only; the real mouse is not touched.
+#[cfg(feature = "devtools")]
+fn dispatch_dev_pointer(window: &mut Window, (kind, x, y): (Pointer, f32, f32), cx: &mut App) {
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+        ScrollEvent, point,
+    };
+    let position = point(px(x), px(y));
+    let _ = window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+    let button = match kind {
+        Pointer::Move => return,
+        Pointer::Wheel(dy) => {
+            let _ = window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            return;
+        }
+        Pointer::Click => MouseButton::Left,
+        Pointer::RightClick => MouseButton::Right,
+    };
+    let _ = window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    let _ = window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
             modifiers: Default::default(),
             click_count: 1,
         }),
@@ -6922,6 +4261,21 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
             true,
             "Sidebar width in points, clamped to 240–560.",
         ),
+        ns_ui::DevCommand::new(
+            "theme",
+            "Switch the light or dark appearance and save it. UI state only.",
+            true,
+        )
+        .arg("light", "boolean", true, "True for light, false for dark."),
+        ns_ui::DevCommand::new(
+            "pointer",
+            "Move, click or wheel inside this window, in points. The real mouse is not used.",
+            true,
+        )
+        .arg("x", "number", true, "x, in window points.")
+        .arg("y", "number", true, "y, in window points.")
+        .arg("kind", "string", false, "\"move\" (default), \"click\", or \"wheel\".")
+        .arg("dy", "number", false, "Wheel distance; negative goes down the page."),
     ]
 }
 
@@ -6975,7 +4329,8 @@ impl ns_ui::DevControl for SyncaWindow {
                     .get("key")
                     .and_then(|value| value.as_str())
                     .ok_or("key needs key=escape, tab, cmd-2, …")?;
-                gpui::Keystroke::parse(key).map_err(|error| error.to_string())?;
+                gpui::Keystroke::parse(key.to_string().leak())
+                    .map_err(|error| error.to_string())?;
                 self.dev_key = Some(key.to_string());
                 cx.notify();
                 Ok(serde_json::json!({ "key": key }))
@@ -7066,20 +4421,13 @@ impl ns_ui::DevControl for SyncaWindow {
                 let bounds = self.list_scroll.bounds();
                 let offset = self.list_scroll.offset();
                 let top = self.inventory.row_top(index);
-                let at = gpui::point(
-                    bounds.origin.x + px(120.),
-                    bounds.origin.y + offset.y + px(top + SIDEBAR_ROW_H / 2.),
-                );
-                self.menu_seq = self.menu_seq.wrapping_add(1);
-                self.row_menu = Some(RowMenu {
-                    row: index,
-                    number: self.menu_seq,
-                    at,
-                });
+                let x = f32::from(bounds.origin.x) + 120.;
+                let y = f32::from(bounds.origin.y + offset.y) + top + SIDEBAR_ROW_H / 2.;
+                self.dev_pointer = Some((Pointer::RightClick, x, y));
                 cx.notify();
                 Ok(serde_json::json!({
                     "row": index,
-                    "at": [f64::from(f32::from(at.x)), f64::from(f32::from(at.y))],
+                    "at": [f64::from(x), f64::from(y)],
                 }))
             }
             "state" => {
@@ -7156,7 +4504,7 @@ impl ns_ui::DevControl for SyncaWindow {
                 let result = ns_ui::run_tool("synca", &args);
                 let line = list_failure("skills", &result);
                 self.status = "Load failed".into();
-                self.toast(line.clone(), cx);
+                self.fail(line.clone(), cx);
                 Ok(serde_json::json!({ "toast": line }))
             }
             "panel" => {
@@ -7185,21 +4533,17 @@ impl ns_ui::DevControl for SyncaWindow {
                     McpTransportKind::Json => "json",
                 }
                 .into();
-                Self::set_mcp_field(&mut self.mcp_name, &self.name_input, text("name"), cx);
-                Self::set_mcp_field(
-                    &mut self.mcp_command,
-                    &self.command_input,
-                    text("command"),
-                    cx,
-                );
-                Self::set_mcp_field(&mut self.mcp_url, &self.url_input, text("url"), cx);
-                Self::set_mcp_field(&mut self.mcp_env, &self.mcp_env_input, text("env"), cx);
-                Self::set_mcp_field(
-                    &mut self.mcp_headers,
-                    &self.mcp_headers_input,
-                    text("headers"),
-                    cx,
-                );
+                for (field, name) in [
+                    (Field::Name, "name"),
+                    (Field::Command, "command"),
+                    (Field::Url, "url"),
+                    (Field::Env, "env"),
+                    (Field::Headers, "headers"),
+                ] {
+                    if let Some(value) = text(name) {
+                        self.set_field(field, value, cx);
+                    }
+                }
                 cx.notify();
                 Ok(serde_json::json!({ "dialog": "mcp", "tab": "mcp" }))
             }
@@ -7300,10 +4644,7 @@ impl ns_ui::DevControl for SyncaWindow {
             "providers" => {
                 self.panel = Panel::Settings;
                 if let Some(query) = request.get("query").and_then(|value| value.as_str()) {
-                    let text = query.to_string();
-                    self.providers_input
-                        .update(cx, |input, cx| input.set_text(text.clone(), cx));
-                    self.providers_set_query(text, cx);
+                    self.set_field(Field::Providers, query, cx);
                 }
                 if let Some(value) = request.get("sort").and_then(|value| value.as_str()) {
                     let sort = crate::providers::parse_sort(value)?;
@@ -7351,9 +4692,43 @@ impl ns_ui::DevControl for SyncaWindow {
                     .and_then(|value| value.as_f64())
                     .ok_or("sidebar needs width")? as f32;
                 self.sidebar_width = width.clamp(engine::SIDEBAR_MIN, engine::SIDEBAR_MAX);
+                // A fresh split lays the panes out at the new width.
+                (self.split, self._split_sub) = Self::new_split(cx);
                 self.schedule_sidebar_save(cx);
                 cx.notify();
                 Ok(serde_json::json!({ "sidebarWidth": self.sidebar_width }))
+            }
+            "theme" => {
+                let light = request
+                    .get("light")
+                    .and_then(|value| value.as_bool())
+                    .ok_or("theme needs light=true or false")?;
+                self.set_light(light, cx);
+                Ok(serde_json::json!({ "light": light }))
+            }
+            "pointer" => {
+                let number = |name: &str| {
+                    request
+                        .get(name)
+                        .and_then(|value| value.as_f64())
+                        .map(|value| value as f32)
+                };
+                let (Some(x), Some(y)) = (number("x"), number("y")) else {
+                    return Err("pointer needs x and y".into());
+                };
+                let kind = match request.get("kind").and_then(|value| value.as_str()) {
+                    None | Some("move") => Pointer::Move,
+                    Some("click") => Pointer::Click,
+                    Some("wheel") => Pointer::Wheel(number("dy").unwrap_or(-120.)),
+                    Some(other) => {
+                        return Err(format!(
+                            "unknown kind \"{other}\"; use move, click, or wheel"
+                        ));
+                    }
+                };
+                self.dev_pointer = Some((kind, x, y));
+                cx.notify();
+                Ok(serde_json::json!({ "at": [x, y] }))
             }
             other => Err(reject_unknown(other)),
         }
@@ -7584,18 +4959,14 @@ mod command_row_tests {
     impl Render for Footer {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let runs = self.0.clone();
-            div()
-                .size_full()
-                .child(command_caption("Maintenance"))
-                .child(command_row(
-                    "reload",
-                    "refresh",
-                    "Reload",
-                    "Reload the inventory",
-                    None,
-                    false,
-                    move |_, _, _| runs.set(runs.get() + 1),
-                ))
+            div().size_full().child(view::command(
+                "reload",
+                gpui_kit::assets::IconName::RefreshCw,
+                "Reload",
+                "Reload the inventory",
+                false,
+                move |_, _, _| runs.set(runs.get() + 1),
+            ))
         }
     }
 
@@ -7603,7 +4974,7 @@ mod command_row_tests {
     fn enter_and_space_run_a_focused_command_once(cx: &mut gpui::TestAppContext) {
         let runs = Rc::new(Cell::new(0));
         let counted = runs.clone();
-        cx.update(ely_gpui_component::init_for_tests);
+        cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(move |_, _| Footer(counted));
         cx.update(|window, cx| window.focus_next(cx));
         cx.run_until_parked();
@@ -7670,7 +5041,7 @@ mod view_tests {
             item("a.md", "/s/references/a.md", false, 1),
             item("SKILL.md", "/s/SKILL.md", false, 0),
         ];
-        let nodes = tree_nodes(&items);
+        let nodes = tree_nodes(&items, &[]);
         assert_eq!(nodes.len(), 2, "one folder and one file at the top");
     }
 
@@ -7746,18 +5117,28 @@ mod view_tests {
         assert!(!wheel_stays(0., 100., 0.), "no wheel delta");
     }
 
-    #[test]
-    fn closed_folder_hides_its_children() {
+    #[gpui::test]
+    fn closed_folder_hides_its_children(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
         let items = vec![
             item("references", "/s/references", true, 0),
             item("a.md", "/s/references/a.md", false, 1),
             item("SKILL.md", "/s/SKILL.md", false, 0),
         ];
-        let shown = visible_tree_paths(&items, &[]);
-        assert_eq!(shown, vec!["/s/references", "/s/SKILL.md"]);
-        let shown = visible_tree_paths(&items, &["/s/references".to_string()]);
+        let shown = |open: &[String]| {
+            let nodes = tree_nodes(&items, open);
+            let state = cx.update(|cx| cx.new(|cx| TreeState::new(cx).items(nodes)));
+            cx.update(|cx| {
+                let state = state.read(cx);
+                (0..)
+                    .map_while(|at| state.entry(at))
+                    .map(|entry| entry.item().id.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(shown(&[]), vec!["/s/references", "/s/SKILL.md"]);
         assert_eq!(
-            shown,
+            shown(&["/s/references".to_string()]),
             vec!["/s/references", "/s/references/a.md", "/s/SKILL.md"]
         );
     }
@@ -8056,8 +5437,6 @@ mod view_tests {
         let beside = detail_layout(1100.);
         assert!(beside.agents_beside);
         assert!(beside.tree_w > wide.tree_w);
-        assert!(4. * stat_card_width(800., 4) + 24. <= 800.);
-        assert!(stat_card_width(400., 1) <= 400.);
     }
 
     #[test]

@@ -9,31 +9,35 @@
 //! reorder the rows: name, status, or skills, with the sidebar tables'
 //! ascending → descending → load order click cycle.
 
-use ely_gpui_component::buttons::ButtonVariant;
-use ely_gpui_component::feedback::{EmptyState, InlineMessage};
-use ely_gpui_component::primitives::{IconName, Severity, Tooltip};
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, Styled, div, prelude::*, px,
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
-use ns_ui::{
-    IconTone, Tone, chip, icon_button, icon_tinted, section_label, skeleton_list, text_field,
-    theme, warn_button, working_row,
-};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariant};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::setting::{SettingGroup, SettingItem};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use ns_ui::Tone;
 
 use crate::Pending;
 use crate::SyncaWindow;
+use crate::detail;
 use crate::engine::{self, PROVIDERS, ProviderInfo, Scope};
 use crate::registry::{Load, run_parsed};
+use crate::view::{empty, skeleton_rows, tip, tipped, working};
 
-/// One provider row, and the list area that scrolls them.
-const ROW_H: f32 = 54.;
-/// A row whose chips and Delete data sit on their own line.
-const ROW_STACKED_H: f32 = 84.;
-/// Pane width that holds a name, both chips, the toggle and Delete data on one
-/// line: 90 + 170 + 32 + 112, the gaps, and the padding around the list.
-const ROW_FITS: f32 = 470.;
+/// A row whose width holds a name, both chips, the switch and Delete data on
+/// one line.
+const ROW_FITS: f32 = 430.;
+/// The list area that scrolls the rows.
 const LIST_H: f32 = 324.;
+/// Width the settings page takes for its own sidebar and padding.
+const SETTINGS_CHROME: f32 = 180.;
 
 /// Tooltip of a provider outside the six built-in sync targets.
 const READ_ONLY_TIP: &str =
@@ -123,6 +127,7 @@ impl ProviderSort {
     }
 
     /// The `sort` value the dev `state` command reports.
+    #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     pub(crate) fn label(self) -> &'static str {
         match (self.column, self.ascending) {
             (ProviderSortColumn::None, _) => "load",
@@ -138,6 +143,7 @@ impl ProviderSort {
 
 /// `sort=` on the dev `providers` command: "name", "status", or "skills",
 /// each with an optional "-desc" suffix; "load" restores load order.
+#[cfg_attr(not(feature = "devtools"), allow(dead_code))]
 pub(crate) fn parse_sort(text: &str) -> Result<ProviderSort, String> {
     let (base, ascending) = match text.strip_suffix("-desc") {
         Some(base) => (base, false),
@@ -372,201 +378,177 @@ pub(crate) fn state_value(state: &ProvidersState, open: bool) -> serde_json::Val
     })
 }
 
-/// The folder (selectable, ellipsised) and the skills count, led by the id
-/// when `with_id`. `ident` keeps the selectable text ids apart.
-fn path_line(info: &ProviderInfo, project: bool, ident: &str, with_id: bool) -> gpui::Div {
-    let theme = theme();
-    let mut line = div()
+/// The folder (selectable, truncated) and the skills count.
+fn path_line(info: &ProviderInfo, project: bool, cx: &App) -> gpui::Div {
+    let place = div().flex_1().min_w_0().truncate();
+    h_flex()
         .w_full()
-        .min_w(px(0.))
-        .flex()
-        .items_center()
+        .min_w_0()
         .gap_2()
         .text_xs()
-        .text_color(theme.muted);
-    if with_id {
-        line = line.child(div().flex_none().child(SharedString::from(info.id.clone())));
-    }
-    let place = div().flex_1().min_w(px(0.)).truncate();
-    line.child(match info.location(project) {
-        Some(path) => place
-            .child(crate::selectable(
-                SharedString::from(format!("provider-path-{ident}")),
-                SharedString::from(path.to_string()),
-            ))
-            .into_any_element(),
-        None => place.child("No folder for this scope").into_any_element(),
-    })
-    .child(
-        div()
-            .flex_none()
-            .child(SharedString::from(skills_text(info))),
-    )
+        .text_color(cx.theme().muted_foreground)
+        .child(match info.location(project) {
+            Some(path) => place.child(detail::selectable(
+                SharedString::from(format!("provider-path-{}", info.id)),
+                path.to_string(),
+            )),
+            None => place.child("No folder for this scope"),
+        })
+        .child(div().flex_none().child(skills_text(info)))
 }
 
-fn icon_chip(id: SharedString, glyph: &str, mark: &ProviderChip) -> impl IntoElement {
-    let ink = match mark.tone {
-        Tone::Accent => theme().accent,
-        Tone::Ok => theme().ok,
-        Tone::Warn => theme().warn,
-        Tone::Err => theme().err,
-        Tone::Neutral => theme().muted,
-    };
-    let mut row = div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap_1()
-        .child(icon_tinted(glyph, ink))
-        .child(chip(mark.label, mark.tone));
-    if let Some(tip) = mark.tip {
-        row = row.tooltip(Tooltip::text(tip));
-    }
-    row
-}
-
+/// The status chips of a row: stock tags, with the reason as a tooltip.
 fn chips(info: &ProviderInfo) -> gpui::Div {
-    let mut row = div().flex_none().flex().items_center().gap_1();
-    for mark in provider_chips(info) {
-        let id = SharedString::from(format!("provider-chip-{}-{}", info.id, mark.label));
-        row = match mark.icon {
-            Some(glyph) => row.child(icon_chip(id, glyph, &mark).into_any_element()),
-            None => row.child(chip(mark.label, mark.tone).into_any_element()),
-        };
-    }
-    row
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .children(provider_chips(info).into_iter().map(|mark| {
+            let tag = match mark.tone {
+                Tone::Accent => Tag::primary(),
+                Tone::Ok => Tag::success(),
+                Tone::Warn => Tag::warning(),
+                Tone::Err => Tag::danger(),
+                Tone::Neutral => Tag::secondary(),
+            };
+            let glyph = match mark.icon {
+                Some("sync") => Some(IconName::RefreshCw),
+                Some(_) => Some(IconName::Folder),
+                None => None,
+            };
+            div()
+                .id(SharedString::from(format!(
+                    "provider-chip-{}-{}",
+                    info.id, mark.label
+                )))
+                .when_some(mark.tip, |chip, hint| chip.tooltip(tip(hint)))
+                .child(
+                    tag.small().child(
+                        h_flex()
+                            .gap_1()
+                            .children(glyph.map(|glyph| Icon::new(glyph).xsmall()))
+                            .child(mark.label),
+                    ),
+                )
+        }))
 }
 
-/// The "Providers" section of Settings: one list with the managed agents and
+/// The "Providers" group of Settings: one list with the managed agents and
 /// every other agent the backend can install to.
-pub(crate) fn section(
-    window: &mut SyncaWindow,
-    mut body: gpui::Div,
+pub(crate) fn group(
+    _window: &mut SyncaWindow,
+    content_w: f32,
     cx: &mut Context<SyncaWindow>,
-) -> gpui::Div {
-    let theme = theme();
-    body = body.child(section_label("Providers"));
+) -> SettingGroup {
+    let entity = cx.entity();
+    SettingGroup::new()
+        .title("Providers")
+        .item(SettingItem::render(move |_, _, cx| {
+            entity.update(cx, |this, cx| {
+                section(this, content_w - SETTINGS_CHROME, cx)
+            })
+        }))
+}
+
+fn section(window: &mut SyncaWindow, width: f32, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+    let muted = cx.theme().muted_foreground;
+    let note = move |text: String| div().text_xs().text_color(muted).child(text);
+    let body = v_flex().w_full().gap_2();
     let state = &window.providers;
     match &state.status {
         Load::Idle | Load::Loading => body
-            .child(working_row("providers-wait", "Loading providers…"))
-            .child(skeleton_list("providers-skeleton", 5))
-            .child(managed_rows(window, cx)),
+            .child(working("Loading providers…"))
+            .child(skeleton_rows(3))
+            .child(managed_rows(window, width, cx)),
         Load::Failed(message) => body
-            .child(InlineMessage::new(Severity::Warning, message.clone()))
-            .child(div().child(crate::tipped_button(
+            .child(Alert::warning("providers-failed", message.clone()))
+            .child(h_flex().child(tipped(
                 "providers-retry",
-                Some("refresh"),
+                Some(IconName::RefreshCw),
                 "Try again",
                 "Ask synca for the provider list again",
                 ButtonVariant::Secondary,
                 false,
                 cx.listener(|this, _, _, cx| this.providers_invalidate(cx)),
             )))
-            .child(managed_rows(window, cx)),
+            .child(managed_rows(window, width, cx)),
         Load::Ready(()) => {
             let mut summary = engine::providers_summary(&state.list);
             if !state.query.trim().is_empty() {
                 summary.push_str(&format!(" · {} match", state.shown.len()));
             }
-            body = body
-                .child(
-                    div()
-                        .px_2()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(
-                            "Every agent toggles on or off. Synca currently syncs skills and MCP servers to the six built-in agents; other choices are saved.",
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            // Room for the placeholder; the sorts wrap under it.
-                            div().flex_1().min_w(px(230.)).child(text_field(
-                                "providers-query",
-                                &window.providers_input,
-                            )),
-                        )
-                        .child(sort_row(window, cx)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .px_2()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(SharedString::from(summary)),
-                );
-            if state.fallback {
-                body = body.child(div().px_2().text_xs().text_color(theme.muted).child(
-                    "Choose a workspace folder to see project folders. Showing user folders.",
-                ));
-            }
-            body.child(list_view(window, cx))
+            let fallback = state.fallback;
+            body.child(note(
+                "Every agent toggles on or off. Synca currently syncs skills and MCP servers to the six built-in agents; other choices are saved.".into(),
+            ))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .child(Input::new(&window.providers_input).cleanable(true)),
+                    )
+                    .child(sort_row(window, cx)),
+            )
+            .child(note(summary))
+            .when(fallback, |body| {
+                body.child(note(
+                    "Choose a workspace folder to see project folders. Showing user folders."
+                        .into(),
+                ))
+            })
+            .child(list_view(window, width, cx))
         }
     }
 }
 
-/// The sort buttons beside the filter box, in the sidebar tables' language:
-/// one click sorts ascending, another reverses, a third restores load order.
+/// The sort buttons beside the filter box: one click sorts ascending, another
+/// reverses, a third restores load order.
 fn sort_row(window: &SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Div {
     let sort = window.providers.sort;
-    let mut row = div().flex_none().flex().items_center().gap_3();
-    for (column, label) in [
-        (ProviderSortColumn::Name, "Name"),
-        (ProviderSortColumn::Status, "Status"),
-        (ProviderSortColumn::Skills, "Skills"),
-    ] {
-        row = row.child(sort_button(column, label, sort, cx));
-    }
-    row
-}
-
-fn sort_button(
-    column: ProviderSortColumn,
-    label: &str,
-    sort: ProviderSort,
-    cx: &mut Context<SyncaWindow>,
-) -> impl IntoElement {
-    let theme = theme();
-    let active = sort.column == column;
-    let name = label.to_lowercase();
-    let tip: SharedString = if !active {
-        format!("Sort by {name}").into()
-    } else if sort.ascending {
-        format!("Sorted by {name}, ascending. Click to reverse.").into()
-    } else {
-        format!("Sorted by {name}, descending. Click to restore load order.").into()
-    };
-    div()
-        .id(SharedString::from(format!("providers-sort-{name}")))
-        .flex()
-        .items_center()
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if active { theme.text } else { theme.muted })
-        .cursor_pointer()
-        .tooltip(Tooltip::text(tip))
-        .hover(move |style| style.text_color(theme.accent))
-        .on_click(cx.listener(move |this, _, _, cx| this.providers_set_sort(column, cx)))
-        .child(if active {
-            format!("{label} {}", if sort.ascending { "↑" } else { "↓" })
-        } else {
-            label.to_string()
-        })
+    h_flex().flex_none().gap_1().children(
+        [
+            (ProviderSortColumn::Name, "Name"),
+            (ProviderSortColumn::Status, "Status"),
+            (ProviderSortColumn::Skills, "Skills"),
+        ]
+        .map(|(column, label)| {
+            let active = sort.column == column;
+            let name = label.to_lowercase();
+            let hint = if !active {
+                format!("Sort by {name}")
+            } else if sort.ascending {
+                format!("Sorted by {name}, ascending. Click to reverse.")
+            } else {
+                format!("Sorted by {name}, descending. Click to restore load order.")
+            };
+            tipped(
+                format!("providers-sort-{name}"),
+                active.then_some(if sort.ascending {
+                    IconName::ArrowUp
+                } else {
+                    IconName::ArrowDown
+                }),
+                label,
+                hint,
+                if active {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                },
+                false,
+                cx.listener(move |this, _, _, cx| this.providers_set_sort(column, cx)),
+            )
+        }),
+    )
 }
 
 /// The six toggle rows, built from the PROVIDERS table so the sync toggles
 /// keep working before the list loads or when the CLI cannot answer.
-fn managed_rows(window: &SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Div {
-    let mut rows = div().flex().flex_col();
+fn managed_rows(window: &SyncaWindow, width: f32, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+    let mut rows = v_flex();
     for (index, (id, title)) in PROVIDERS.iter().enumerate() {
         rows = rows.child(provider_toggle_row(
             window,
@@ -575,6 +557,7 @@ fn managed_rows(window: &SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Di
             title,
             true,
             window.providers.managed(id),
+            width,
             cx,
         ));
     }
@@ -592,10 +575,11 @@ fn managed_keys(info: &ProviderInfo) -> Option<(usize, &'static str, &'static st
         .map(|(index, entry)| (index, entry.0, entry.1))
 }
 
-/// One row with an on/off toggle. The six built-in agents save their choice
+/// One row with an on/off switch. The six built-in agents save their choice
 /// in the disabled list and sync for real; the rest save theirs in the
 /// enabled list. Only the six get a labelled Delete data button. The CLI
 /// cannot clear the others yet.
+#[allow(clippy::too_many_arguments)]
 fn provider_toggle_row(
     window: &SyncaWindow,
     index: usize,
@@ -603,19 +587,18 @@ fn provider_toggle_row(
     title: &str,
     managed: bool,
     info: Option<&ProviderInfo>,
+    width: f32,
     cx: &mut Context<SyncaWindow>,
 ) -> impl IntoElement {
-    let theme = theme();
     let enabled = if managed {
         !window.disabled.iter().any(|item| item == id)
     } else {
         window.enabled.iter().any(|item| item == id)
     };
-    let state = if enabled { "Enabled" } else { "Disabled" };
     let provider = id.to_string();
     let label = title.to_string();
     let clear_id = id.to_string();
-    let tip: SharedString = if managed {
+    let hint: SharedString = if managed {
         format!("{title} syncs with Synca.").into()
     } else {
         READ_ONLY_TIP.into()
@@ -625,20 +608,10 @@ fn provider_toggle_row(
     } else {
         SharedString::from(format!("prov-{id}"))
     };
-    let toggle = icon_button(
-        toggle_id,
-        if enabled {
-            "toggle-right"
-        } else {
-            "toggle-left"
-        },
-        state,
-        if enabled {
-            IconTone::Accent
-        } else {
-            IconTone::Quiet
-        },
-        cx.listener(move |this, _, _, cx| {
+    let toggle = Switch::new(toggle_id)
+        .checked(enabled)
+        .tooltip(if enabled { "Enabled" } else { "Disabled" })
+        .on_click(cx.listener(move |this, _: &bool, _, cx| {
             if managed {
                 if this.disabled.iter().any(|item| item == &provider) {
                     this.disabled.retain(|item| item != &provider);
@@ -654,56 +627,54 @@ fn provider_toggle_row(
                 engine::save_enabled(&this.enabled);
             }
             cx.notify();
-        }),
-    );
-    let clear = managed.then(|| div()
-                            .id(SharedString::from(format!("clear-{index}-tip")))
-                            .flex_none()
-                            .tooltip(Tooltip::text(
-                                "Removes what synca added to this provider in this scope. Your own skills and MCP servers, and the hub, stay.",
-                            ))
-                            .child(warn_button(
-                                SharedString::from(format!("clear-{index}")),
-                                "trash",
-                                "Delete data",
-                                cx.listener(move |this, _, _, cx| {
-                                    if this.scope == Scope::Project && this.dir().is_none() {
-                                        this.toast(
-                                            "Choose a workspace folder before deleting workspace data.",
-                                            cx,
-                                        );
-                                        return;
-                                    }
-                                    let id = clear_id.clone();
-                                    this.ask_for(
-                                        &format!("Delete {label} data?"),
-                                        "Removes the skills synca put in that provider and the MCP servers synca added there that have not changed since, in this scope. Your own skills and servers and the canonical hub stay. This cannot be undone.",
-                                        "Delete data",
-                                        Pending::ClearProvider(id),
-                                        cx,
-                                    );
-                                }),
-                            )));
+        }));
+    let clear = managed.then(|| {
+        Button::new(SharedString::from(format!("clear-{index}")))
+            .small()
+            .outline()
+            .icon(IconName::Trash)
+            .label("Delete data")
+            .tooltip(
+                "Removes what synca added to this provider in this scope. Your own skills and MCP servers, and the hub, stay.",
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.scope == Scope::Project && this.dir().is_none() {
+                    this.toast(
+                        "Choose a workspace folder before deleting workspace data.",
+                        cx,
+                    );
+                    return;
+                }
+                let id = clear_id.clone();
+                this.ask_for(
+                    &format!("Delete {label} data?"),
+                    "Removes the skills synca put in that provider and the MCP servers synca added there that have not changed since, in this scope. Your own skills and servers and the canonical hub stay. This cannot be undone.",
+                    "Delete data",
+                    Pending::ClearProvider(id),
+                    cx,
+                );
+            }))
+    });
     let marks = info.map(chips);
     let name = div()
         .flex_1()
-        .min_w(px(0.))
+        .min_w_0()
         .truncate()
         .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if enabled { theme.text } else { theme.muted })
+        .font_semibold()
+        .when(!enabled, |name| {
+            name.text_color(cx.theme().muted_foreground)
+        })
         .child(title.to_string());
-    let line = || div().w_full().min_w(px(0.)).flex().items_center().gap_2();
-    let stacked = ns_ui::body_width() < ROW_FITS;
-    let head = if stacked {
-        div()
+    let line = || h_flex().w_full().min_w_0().gap_2();
+    let head = if width < ROW_FITS {
+        v_flex()
             .w_full()
-            .flex()
-            .flex_col()
             .gap_1()
             .child(line().child(name).child(toggle))
             .child(
                 line()
+                    .flex_wrap()
                     .justify_between()
                     .child(div().children(marks))
                     .children(clear),
@@ -715,51 +686,50 @@ fn provider_toggle_row(
             .child(toggle)
             .children(clear)
     };
-    div()
+    v_flex()
         .id(SharedString::from(format!("provider-row-{id}")))
-        .h(px(if stacked { ROW_STACKED_H } else { ROW_H }))
         .w_full()
-        .px_2()
-        .flex()
-        .flex_col()
-        .justify_center()
+        .flex_none()
+        .p_2()
         .gap_1()
-        .tooltip(Tooltip::text(tip))
+        .tooltip(tip(hint))
         .child(head)
-        .children(info.map(|info| {
-            div().w_full().child(path_line(
-                info,
-                window.providers.project,
-                &format!("row-{id}"),
-                false,
-            ))
-        }))
+        .children(info.map(|info| path_line(info, window.providers.project, cx)))
 }
 
-fn list_view(window: &SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
+fn list_view(window: &SyncaWindow, width: f32, cx: &mut Context<SyncaWindow>) -> gpui::AnyElement {
     let state = &window.providers;
-    let theme = theme();
     if state.shown.is_empty() {
         return div()
             .w_full()
             .h(px(LIST_H))
             .overflow_hidden()
-            .child(
-                EmptyState::new("providers-empty", IconName::Search, "No providers match")
-                    .body("Try another name or id."),
-            )
+            .child(empty(
+                IconName::Search,
+                "No providers match",
+                Some("Try another name or id."),
+            ))
             .into_any_element();
     }
-    let mut list = div().flex().flex_col();
+    let mut list = v_flex();
     for &at in &state.shown {
         let info = &state.list[at];
         list = list.child(match managed_keys(info) {
             Some((index, id, title)) => {
-                provider_toggle_row(window, index, id, title, true, Some(info), cx)
+                provider_toggle_row(window, index, id, title, true, Some(info), width, cx)
                     .into_any_element()
             }
-            None => provider_toggle_row(window, 0, &info.id, info.title(), false, Some(info), cx)
-                .into_any_element(),
+            None => provider_toggle_row(
+                window,
+                0,
+                &info.id,
+                info.title(),
+                false,
+                Some(info),
+                width,
+                cx,
+            )
+            .into_any_element(),
         });
     }
     let handle = state.scroll.clone();
@@ -769,10 +739,10 @@ fn list_view(window: &SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::AnyEl
         .h(px(LIST_H))
         .overflow_y_scroll()
         .track_scroll(&state.scroll)
-        .on_scroll_wheel(move |event, window, cx| crate::contain_scroll(&handle, event, window, cx))
-        .rounded_md()
+        .on_scroll(move |event, window, cx| crate::contain_scroll(&handle, event, window, cx))
+        .rounded(cx.theme().radius)
         .border_1()
-        .border_color(theme.border)
+        .border_color(cx.theme().border)
         .child(list)
         .into_any_element()
 }
