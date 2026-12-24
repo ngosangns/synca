@@ -94,11 +94,17 @@ jobs:
           NOTES
           # Strip the leading indentation introduced by the workflow indent.
           sed -i.bak 's/^          //' "$NOTES_FILE" && rm -f "${NOTES_FILE}.bak"
+          # A draft: ns-gpui's scripts/release-app.sh adds the window app and publishes it.
           if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+              echo "$TAG is already published; release a new version instead" >&2
+              exit 1
+            fi
             gh release upload "$TAG" "$ASSET" SHA256SUMS --clobber
             gh release edit "$TAG" --notes-file "$NOTES_FILE" || true
           else
             gh release create "$TAG" "$ASSET" SHA256SUMS \
+              --draft \
               --title "synca ${TAG}" \
               --notes-file "$NOTES_FILE"
           fi

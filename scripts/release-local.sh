@@ -59,7 +59,12 @@ ln -sfn ../share/synca/bin/synca-${VER} ~/.local/bin/synca
 NOTES
 
 if [[ "${1:-}" == "--publish" ]]; then
+  # A draft: ns-gpui's scripts/release-app.sh adds the window app and publishes it.
   if gh release view "$TAG" >/dev/null 2>&1; then
+    if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]]; then
+      echo "${TAG} is already published; release a new version instead" >&2
+      exit 1
+    fi
     echo "Release ${TAG} exists; uploading assets..."
     gh release upload "$TAG" \
       "${OUTDIR}/${ASSET}" \
@@ -71,11 +76,12 @@ if [[ "${1:-}" == "--publish" ]]; then
     gh release create "$TAG" \
       "${OUTDIR}/${ASSET}" \
       "${OUTDIR}/SHA256SUMS" \
+      --draft \
       --target "$(git rev-parse HEAD)" \
       --title "synca ${TAG}" \
       --notes-file "$NOTES_FILE"
   fi
-  echo "Published: https://github.com/ngosangns/synca/releases/tag/${TAG}"
+  echo "Draft ready: https://github.com/ngosangns/synca/releases/tag/${TAG}"
 else
   echo "Dry build only. Pass --publish to create GitHub release ${TAG}."
 fi

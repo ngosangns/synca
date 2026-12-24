@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.0
+
+- **Window in releases:** releases now carry `Synca.app`. Install it with the command in the README; `synca update` keeps it up to date.
+- **Window:** new look and new app icon.
 - **Window:** drawn with stock GPUI Kit 1.1.0 parts on gpui 0.3.0, in a neutral palette with a teal accent. Ely widgets and the hand-written markdown view are gone.
 - **Window:** a failure message stays above the page until you close it, instead of a toast that goes away.
 - **Window:** new Light appearance switch in Settings. The smallest window is 640×480.
