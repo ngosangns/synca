@@ -10,7 +10,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const DOMAIN: &str = "com.ngosangns.synca";
+/// The preferences domain. A Dev window keeps its own.
+pub fn domain() -> &'static str {
+    if ns_ui::is_dev_build() {
+        "com.ngosangns.synca.dev"
+    } else {
+        "com.ngosangns.synca"
+    }
+}
 
 /// Sidebar width bounds. The chrome clamps drags to the same range.
 pub const SIDEBAR_DEFAULT: f32 = 320.;
@@ -1790,7 +1797,7 @@ pub fn save_sidebar_width(width: f32) {
     let _ = Command::new("defaults")
         .args([
             "write",
-            DOMAIN,
+            domain(),
             "synca.sidebarWidth",
             "-float",
             &width.to_string(),
@@ -1810,7 +1817,7 @@ pub fn write_flag(key: &str, value: bool) {
     let _ = Command::new("defaults")
         .args([
             "write",
-            DOMAIN,
+            domain(),
             key,
             "-bool",
             if value { "YES" } else { "NO" },
@@ -1819,7 +1826,15 @@ pub fn write_flag(key: &str, value: bool) {
 }
 
 pub fn activity_path() -> PathBuf {
-    ns_ui::home_dir().join("Library/Application Support/synca/command-log.jsonl")
+    let dir = if ns_ui::is_dev_build() {
+        "synca Dev"
+    } else {
+        "synca"
+    };
+    ns_ui::home_dir()
+        .join("Library/Application Support")
+        .join(dir)
+        .join("command-log.jsonl")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1894,7 +1909,7 @@ pub fn activity_clear(path: &std::path::Path) {
 
 fn read_list(key: &str) -> Vec<String> {
     let Ok(output) = Command::new("defaults")
-        .args(["read", DOMAIN, key])
+        .args(["read", domain(), key])
         .output()
     else {
         return Vec::new();
@@ -1925,7 +1940,7 @@ fn parse_defaults_list(text: &str) -> Vec<String> {
 
 fn read_string(key: &str) -> Option<String> {
     let output = Command::new("defaults")
-        .args(["read", DOMAIN, key])
+        .args(["read", domain(), key])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -1939,20 +1954,20 @@ fn read_string(key: &str) -> Option<String> {
 }
 
 fn write_list(key: &str, values: &[String]) {
-    let mut args = vec!["write".into(), DOMAIN.into(), key.into(), "-array".into()];
+    let mut args = vec!["write".into(), domain().into(), key.into(), "-array".into()];
     args.extend(values.iter().cloned());
     let _ = Command::new("defaults").args(args).status();
 }
 
 fn write_string(key: &str, value: &str) {
     let _ = Command::new("defaults")
-        .args(["write", DOMAIN, key, "-string", value])
+        .args(["write", domain(), key, "-string", value])
         .status();
 }
 
 fn delete_key(key: &str) {
     let _ = Command::new("defaults")
-        .args(["delete", DOMAIN, key])
+        .args(["delete", domain(), key])
         .status();
 }
 

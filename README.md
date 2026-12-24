@@ -77,6 +77,19 @@ task install        # builds, copies to ~/.local/share/synca/bin/synca-<VERSION>
 
 The version lives in the root `VERSION` file and must match `Version` in `go/internal/core/models.go`; the release script and CI refuse a tag that does not match. CI (`.github/workflows/ci.yml`) runs vet, tests, the formal checks and the CLI UAT on Ubuntu, and `go test` once on Intel macOS; darwin-arm64 is checked by the local gate (`task check`). `release.yml` builds the asset on a `v*` tag push.
 
+## Window app (macOS, Apple silicon)
+
+One command installs `synca` and `Synca.app` into `~/Applications`, without sudo, after checking both against the release's `SHA256SUMS`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ngosangns/synca/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ngosangns/synca/main/install.sh | bash -s -- --cli-only
+```
+
+- **Update:** quit the app, then `synca update`. It updates the command and, when it is installed, the app.
+- **Remove:** end the command with `bash -s -- --uninstall-app` (the app and its window settings) or `bash -s -- --uninstall` (the app and the command). Your synca data is kept.
+- **Not notarised:** the app is ad hoc signed and Apple has not checked it. macOS warns about files marked as downloaded (quarantine), which a browser does and `curl` does not, so the one-line install opens without the warning. A zip downloaded in a browser is blocked until you allow it in System Settings > Privacy & Security.
+
 ## Usage
 
 ```bash
@@ -481,7 +494,7 @@ task dev:install      # builds apps/synca-gpui and installs ~/Applications/Synca
 cargo run --release
 ```
 
-It does everything through the CLI: browse the user scope or a project, install from a folder, Git, skills.sh or the MCP Registry, sync and remove after a dry-run, update and restore, and manage providers. [apps/synca-gpui/README.md](apps/synca-gpui/README.md) describes each screen. The repository `ns-gpui` is private, so building the window needs access to it; no release carries the window.
+It does everything through the CLI: browse the user scope or a project, install from a folder, Git, skills.sh or the MCP Registry, sync and remove after a dry-run, update and restore, and manage providers. [apps/synca-gpui/README.md](apps/synca-gpui/README.md) describes each screen. The repository `ns-gpui` is private, so building the window needs access to it. Releases carry it as a zip (see "Window app").
 
 Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`, `synca.light`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 
