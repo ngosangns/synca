@@ -3,7 +3,7 @@
 The agent list below was amended when Pi and OMP were dropped. Existing Pi and OMP directories are ignored and never deleted. The CLI list was amended for hooks and the v0.3.0 command surface.
 
 ## Goal
-CLI (macOS arm64 first) to **browse and sync skills + MCP configs + hooks** across coding agents. The window is `synca-gpui` in the sibling repo `ns-gpui`.
+CLI (macOS arm64 first) to **browse and sync skills + MCP configs + hooks** across coding agents. The window is `synca-gpui` in `apps/synca-gpui`.
 
 ## Stack
 - CLI: Go (`go/`: `internal/core` scan/sync/manage/update, `internal/cli` commands, `cmd/synca`)
@@ -59,20 +59,8 @@ Each scope lists Skills and MCP servers.
 3. Edit shared settings files in place (only the `hooks` member), keep foreign hooks, back up, write atomically, never touch an unparseable file.
 
 ## CLI
-```
-synca                                         # print help
-synca skills list|install|remove [--scope user|project] [--agents a,b] [--dry-run] [--json]
-synca mcp list|add|remove [--scope user|project] [--agents a,b] [--dry-run] [--json]
-synca hooks list|add|remove|trust|untrust|sync [--agents a,b] [--dry-run] [--json]
-synca sync skills|mcp|hooks|all [--scope user|project] [--agents a,b] [--dry-run]
-              [--on-conflict skip|keep-source|keep-target] [--key name] [--yes] [--strict] [--no-hooks] [--json]
-synca provider clear <name> [--scope user|project] [--all-mcp] [--yes] [--dry-run] [--json]
-synca doctor [--scope user|project] [--json]
-synca skill install|check [--dest DIR] [--json]
-synca version [--json]
-synca schema [--json] [<command>]
-synca update [--check] [--json] [--force]
-```
+
+The command and flag list is in the [README](README.md#usage). Rules:
 
 - An unknown `--agents` name is an error; it never widens a command. `none` selects no agent.
 - An unknown or malformed flag and an argument too many are usage errors (exit 2) in every command, before anything is written.

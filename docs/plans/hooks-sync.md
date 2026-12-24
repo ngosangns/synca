@@ -1,7 +1,7 @@
 # Hooks sync across agents in Synca — analysis, design, plan
 
 > Status: **partially implemented in synca 0.3.0** (see "Implementation status" below). Multica issue: GN-62 (t447u). Written 2026-10-23; revised twice the same day after the user's decisions (Q1, Q3, Q5, Q6, Q7, Q14, then Q17–Q20 — see "Decisions log").
-> Scope: analysis + design + plan only. No code changes, nothing committed.
+> The text below is the design as written before implementation. What is built, and what differs, is in "Implementation status" at the end.
 > Language: **English** (the repo is English-only, CHANGELOG 0.2.7; decision Q14). Identifiers are English. Text intended to ship in the repo (SKILL.md, MCP tool descriptions, help text) is drafted here in English as well.
 > Synca version when written: 0.2.11. Agent versions installed on this Mac: grok 1.0.67, devin 3000.11.92, kiro-cli 2.33.0, opencode 1.18.34. Claude Code and Cursor CLI are not installed on this Mac (Cursor app has `~/.cursor`; Claude only has `~/.claude/skills`).
 
@@ -1277,6 +1277,8 @@ Nothing from this list is blocking. Open work is the remaining milestones in "Im
 
 ## Implementation status (synca 0.3.0, 2026-10-24)
 
+Written for 0.3.0. Since then the OpenCode user-scope adapter was added (a generated plugin, see [hooks.md](../hooks.md) and the changelog), so it is no longer in the remaining list.
+
 **Built** (`go/internal/core/hooks_*.go`, `go/internal/cli/hooks_cmd.go`, schemas `hooks-*.json`, tests in `hooks_test.go` and `hooks_cmd_test.go`):
 
 - Hub `~/.agents/hooks.json` (schema v1, unknown fields rejected, secret lint, `{{hook_dir}}`), events (all 13) and tool classes, per-hook `agents`/`excludeAgents`/`enabled`.
@@ -1297,7 +1299,7 @@ Nothing from this list is blocking. Open work is the remaining milestones in "Im
 7. When removing the last hook of a Grok file synca deletes its own file; for shared files it leaves an empty `"hooks": {}` member (it only removes event arrays it created).
 8. No `flock` across concurrent synca runs; the compare-before-write check (`file_changed_during_apply`) covers the race.
 
-**Not built (remaining plan):** M0 verification spike (Claude/Cursor not installed here), Cursor, Kiro 2.x/V3 and OpenCode adapters, project scope and local/shared targets with the ignore proof, the personal overlay, `hooks import`, the doctor hooks section, `provider clear` for hooks, the shim, the MCP server (0.4.0), the `synca-gpui` Hooks tab. Verification done in 0.3.0: unit and CLI tests (idempotence, foreign-hook preservation, untrusted never written, JSON schema validation) and a run against copies of the real Devin and Grok hook files in a throwaway HOME (Devin config semantically identical after write+remove, everything outside `hooks` byte-identical). No real agent config on this Mac was modified and no agent was run to see the hooks fire.
+**Not built (remaining plan):** M0 verification spike (Claude/Cursor not installed here), Cursor and Kiro 2.x/V3 adapters, project scope and local/shared targets with the ignore proof, the personal overlay, `hooks import`, the doctor hooks section, `provider clear` for hooks, the shim, the MCP server (planned for 0.4.0, not built), the `synca-gpui` Hooks tab. Verification done in 0.3.0: unit and CLI tests (idempotence, foreign-hook preservation, untrusted never written, JSON schema validation) and a run against copies of the real Devin and Grok hook files in a throwaway HOME (Devin config semantically identical after write+remove, everything outside `hooks` byte-identical). No real agent config on this Mac was modified and no agent was run to see the hooks fire.
 
 ---
 
