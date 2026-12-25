@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -739,6 +740,7 @@ func resolveMcpConflict(scope Scope, cwd string, entry *McpEntry, policy Conflic
 }
 
 func RemovePath(path string) error {
+	step()
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -817,10 +819,12 @@ func placeSkillLink(link, target, agent string, log *[]string, overwrite bool) e
 			}
 		}
 		aside = fmt.Sprintf("%s.synca-old-%d-%d", link, os.Getpid(), time.Now().UnixNano())
+		step()
 		if err := os.Rename(link, aside); err != nil {
 			return err
 		}
 	}
+	step()
 	if err := os.Symlink(linkTarget, link); err != nil {
 		if aside != "" {
 			_ = os.Rename(aside, link)
@@ -922,6 +926,7 @@ func copyTree(src, dst string, allLinks bool) error {
 				return err
 			}
 			perm := info.Mode().Perm()
+			step()
 			return os.WriteFile(dest, data, perm)
 		}
 		return nil
@@ -960,11 +965,13 @@ func replaceDirWithCopy(src, dst string, allLinks bool) error {
 			}
 		}
 		aside = stage + ".old"
+		step()
 		if err := os.Rename(dst, aside); err != nil {
 			_ = os.RemoveAll(stage)
 			return err
 		}
 	}
+	step()
 	if err := os.Rename(stage, dst); err != nil {
 		if aside != "" {
 			_ = os.Rename(aside, dst)
@@ -1216,19 +1223,30 @@ func writeJSONPretty(path string, v any) error {
 	return writeConfigFile(path, []byte(strings.TrimSuffix(buf.String(), "\n")))
 }
 
+// ownWrites is what this process last wrote to each config. One run writes a
+// config once per server, and backing up synca's own half-finished versions
+// would push the file the person had out of the backup list.
+var ownWrites sync.Map // real path -> string
+
 // writeConfigFile replaces an agent or hub config: unchanged content is left
-// alone, the previous content is backed up, and a new file is private because
-// server definitions often carry credentials.
+// alone, content synca did not write itself is backed up, and a new file is
+// private because server definitions often carry credentials.
 func writeConfigFile(path string, data []byte) error {
 	if old, err := os.ReadFile(path); err == nil {
 		if string(old) == string(data) {
 			return nil
 		}
-		if _, err := backupHookFile(path); err != nil {
-			return fmt.Errorf("back up %s: %w", path, err)
+		if last, ok := ownWrites.Load(physicalPath(path)); !ok || last != string(old) {
+			if _, err := backupHookFile(path); err != nil {
+				return fmt.Errorf("back up %s: %w", path, err)
+			}
 		}
 	}
-	return atomicWriteFile(path, data, 0o600)
+	if err := atomicWriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	ownWrites.Store(physicalPath(path), string(data))
+	return nil
 }
 
 func writeMcpServersJSON(path, server string, norm *McpNormalized, merge bool) error {

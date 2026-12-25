@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fixed:** a command that rewrote one agent config many times (a sync with more than 20 MCP servers) could drop the file you had from the backups. synca now backs up what you wrote, not its own half-finished versions.
+- **Fixed:** a `sync hooks` killed after writing an agent's settings took its own hook for yours on the next run, so `hooks remove` left the command running.
+
 ## 0.9.1
 
 - **Fixed:** the window app looked for some of its icons in a folder that only exists on the Mac that built it, and carried that Mac's file paths. Its icons are now part of the app and the paths are gone.

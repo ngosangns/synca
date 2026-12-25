@@ -543,6 +543,7 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 		}
 		switch {
 		case e.deleteFile:
+			step()
 			if err := os.Remove(e.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				firstErr = firstError(firstErr, err)
 				log = append(log, fmt.Sprintf("failed %s: %v", e.path, err))
@@ -550,6 +551,12 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 			}
 			log = append(log, "removed "+e.path)
 		case e.newData != nil:
+			lock.Pending = &hookPending{Path: e.path, FileHash: e.fileHash, Entries: e.lockSet}
+			if err := lock.save(); err != nil {
+				firstErr = firstError(firstErr, err)
+				log = append(log, fmt.Sprintf("failed %s: save the lock: %v", e.path, err))
+				continue
+			}
 			if err := atomicWriteFile(e.path, e.newData, 0o644); err != nil {
 				firstErr = firstError(firstErr, err)
 				log = append(log, fmt.Sprintf("failed %s: %v", e.path, err))
@@ -570,6 +577,7 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 		if len(lf.Entries) == 0 {
 			delete(lock.Files, e.path)
 		}
+		lock.Pending = nil
 		if err := lock.save(); err != nil {
 			firstErr = firstError(firstErr, err)
 			log = append(log, fmt.Sprintf("failed to save the lock: %v", err))

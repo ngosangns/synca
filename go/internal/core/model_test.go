@@ -354,6 +354,8 @@ func (g layoutGen) mcp() {
 			}
 		}
 	}
+	// The layout is the person's, not something this run of synca wrote.
+	ownWrites.Clear()
 }
 
 func TestModelMcpSync(t *testing.T) {
