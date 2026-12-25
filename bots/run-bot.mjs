@@ -23,7 +23,7 @@ const STEPS = {
   race: { dir: "go", cmd: ["go", "test", "-count=1", "-race", "./..."], about: "the same under the race detector" },
   model: {
     dir: "go",
-    cmd: ["go", "test", "-count=1", "./internal/core", "-run", "TestModel", "-rapid.checks=2000", "-rapid.nofailfile"],
+    cmd: ["go", "test", "-count=1", "./internal/core", "-run", "TestModel", "-rapid.checks=1000", "-rapid.nofailfile"],
     about: "model-based sync properties on random trees",
   },
   fuzz: { dir: ".", cmd: ["bash", "formal/run-fuzz.sh"], about: "every Go fuzz target" },

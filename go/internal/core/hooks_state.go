@@ -60,6 +60,7 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 		cleanup()
 		return err
 	}
+	step()
 	if err := os.Rename(name, real); err != nil {
 		cleanup()
 		return err
@@ -187,6 +188,43 @@ func (t *TrustStore) Revoke(scope, id string) (bool, error) {
 type HookLock struct {
 	Version int                      `json:"version"`
 	Files   map[string]*HookLockFile `json:"files"`
+	// Pending is what an apply was about to record when it wrote a file.
+	Pending *hookPending `json:"pending,omitempty"`
+}
+
+// hookPending covers a run killed after it wrote an agent file and before it
+// recorded that. Without it the next run would take synca's own entry for the
+// person's and never remove it.
+type hookPending struct {
+	Path     string                   `json:"path"`
+	FileHash string                   `json:"fileHash,omitempty"`
+	Entries  map[string]HookLockEntry `json:"entries"`
+}
+
+// recover records the pending entries that did reach their file.
+func (l *HookLock) recover() {
+	p := l.Pending
+	if p == nil {
+		return
+	}
+	data, existed, err := readOptional(p.Path)
+	if err != nil || !existed {
+		return
+	}
+	whole := p.FileHash != "" && bytesHash(data) == p.FileHash
+	var doc *hooksDoc
+	if sh, err := readSharedHooks(data); err == nil {
+		doc = sh.doc
+	}
+	for id, le := range p.Entries {
+		if whole || (doc != nil && findItem(doc.find(le.Event), le.EntryHash) >= 0) {
+			f := l.file(p.Path)
+			f.Entries[id] = le
+			if whole {
+				f.FileHash = p.FileHash
+			}
+		}
+	}
 }
 
 type HookLockFile struct {
@@ -223,6 +261,7 @@ func LoadHookLock() (*HookLock, error) {
 	if l.Files == nil {
 		l.Files = map[string]*HookLockFile{}
 	}
+	l.recover()
 	return l, nil
 }
 

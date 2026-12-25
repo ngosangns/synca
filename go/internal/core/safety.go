@@ -228,6 +228,10 @@ func inTreeLink(root, path, target string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// step is called before each change to the file system. Tests replace it with a
+// panic to stop a run there, the way a killed process would stop.
+var step = func() {}
+
 // SyncaStateDir holds synca's machine-local state.
 func SyncaStateDir() string { return filepath.Join(HomeDir(), ".local", "state", "synca") }
 
