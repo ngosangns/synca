@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.1
+
+- **Fixed:** the window app looked for some of its icons in a folder that only exists on the Mac that built it, and carried that Mac's file paths. Its icons are now part of the app and the paths are gone.
+
 ## 0.9.0
 
 - **Window in releases:** releases now carry `Synca.app`. Install it with the command in the README; `synca update` keeps it up to date.
