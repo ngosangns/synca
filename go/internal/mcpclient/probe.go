@@ -367,12 +367,18 @@ func probeHTTPClient() *http.Client {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
-			if req.URL.Host != via[0].URL.Host {
-				return errors.New("refusing a cross-host redirect")
+			if !sameServer(via[0].URL, req.URL) {
+				return errors.New("refusing a redirect to another server or to plain http")
 			}
 			return nil
 		},
 	}
+}
+
+// sameServer reports whether a request for from may go on to to, with the
+// configured headers: same host, and never from https down to http.
+func sameServer(from, to *url.URL) bool {
+	return to.Host == from.Host && (to.Scheme == from.Scheme || to.Scheme == "https")
 }
 
 func (t *httpTransport) applyHeaders(req *http.Request, protocolVersion, accept string) {
@@ -411,7 +417,7 @@ func (t *httpTransport) call(ctx context.Context, id uint64, protocolVersion str
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s answered %d: %s", redactURL(t.url), resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%s answered %d: %s", redactURL(t.url), resp.StatusCode, logx.Redact(strings.TrimSpace(string(body))))
 	}
 	return readRPCResponse(resp.Body, resp.Header.Get("Content-Type"), id)
 }
@@ -636,6 +642,11 @@ func newSSETransport(ctx context.Context, spec Spec) (*sseTransport, error) {
 	go t.read(resp.Body, endpoint)
 	select {
 	case ep := <-endpoint:
+		// The server names where to post, and posts carry the configured headers.
+		if got, err := url.Parse(ep); err != nil || !sameServer(u, got) {
+			t.close()
+			return nil, fmt.Errorf("%s named an SSE endpoint on another server", redactURL(spec.URL))
+		}
 		t.endpoint = ep
 	case <-time.After(10 * time.Second):
 		t.close()
@@ -860,12 +871,13 @@ func redactURLErr(err error) string {
 	return err.Error()
 }
 
-// redactURL hides userinfo before a URL lands in an error message.
+// redactURL hides userinfo and secret query values before a URL lands in an
+// error message.
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
+	if err == nil && u.User != nil {
+		u.User = url.User("••••••")
+		raw = u.String()
 	}
-	u.User = url.User("••••••")
-	return u.String()
+	return logx.Redact(raw)
 }
