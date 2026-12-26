@@ -49,6 +49,9 @@ func (e *FetchError) Error() string {
 	return e.Message
 }
 
+// maxAssetSize is far above any real asset (the window app is about 20 MB).
+const maxAssetSize = 1 << 30
+
 // strictSemver matches X.Y.Z with no leading zeros, prerelease, or build metadata.
 var strictSemver = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
@@ -131,6 +134,9 @@ func oneAsset(assets []any, tag, name string) (companionAsset, error) {
 	size, ok := asU64(asset["size"])
 	if !ok || size == 0 {
 		return companionAsset{}, fmt.Errorf("asset %s has an empty size", name)
+	}
+	if size > maxAssetSize {
+		return companionAsset{}, fmt.Errorf("asset %s is too large (%d bytes)", name, size)
 	}
 	digest, ok := asString(asset["digest"])
 	if !ok {

@@ -9,7 +9,7 @@ import (
 
 func mcpNames(t *testing.T, path string, agent AgentKind) string {
 	t.Helper()
-	_, servers, err := readMcpTable(path, agent)
+	_, servers, _, err := readMcpTable(path, agent)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -186,7 +186,7 @@ type staticTransport struct {
 
 func (s staticTransport) FetchLatest(context.Context) (string, error) { return s.latest, nil }
 
-func (s staticTransport) Download(_ context.Context, _, dest string) error {
+func (s staticTransport) Download(_ context.Context, _, dest string, _ uint64) error {
 	return os.WriteFile(dest, s.payload, 0o644)
 }
 

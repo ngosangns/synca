@@ -283,7 +283,7 @@ func runWith(
 // stageVerified downloads url to dest, checks size and sha256, and marks it
 // executable. smoke runs only when expectVersion is set.
 func stageVerified(ctx context.Context, transport ReleaseTransport, smoke func(path string) (string, error), url, dest string, size uint64, sha, expectVersion string) string {
-	if err := transport.Download(ctx, url, dest); err != nil {
+	if err := transport.Download(ctx, url, dest, size); err != nil {
 		return fetchMessage(err, "download failed")
 	}
 	if err := verifyFile(dest, size, sha); err != nil {

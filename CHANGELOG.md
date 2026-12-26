@@ -11,10 +11,16 @@
 - **Fixed:** on macOS a skill installed from a Git URL without naming the skill was recorded without a version, so `skills update` always skipped it. Install it once more to repair the record.
 - **Fixed:** `synca update` could miss that the command was replaced by someone else while it was downloading.
 - **Fixed:** `mcp probe` no longer sends your headers to another server: a redirect from https to http is refused, as is an SSE endpoint on another host.
+- **Fixed:** a config, lock or hooks file that another program saves while synca is changing it is no longer overwritten. synca stops, keeps the other program's version and asks you to run the command again.
+- **Fixed:** `skills remove` and `hooks sync` act only on what their plan showed. If the skill or hook changed in between, it is kept and you are told to look at a new plan.
+- **Fixed:** a `skills remove --purge` that could not delete every copy forgot where the skill came from.
+- **Fixed:** killing `synca update` while it replaced `Synca.app` could leave you without the app. The two versions now change places in one step, and an app left aside by an earlier kill is put back.
+- **Fixed:** `synca update` downloads at most the size GitHub announces (and never over 1 GiB), so a bad server cannot fill the disk.
 - **Window:** new colours, the same as the other desktop apps, in dark and light.
 - **Window, fixed:** after switching between User and a workspace, a slow list could show the other scope's entries, and Remove would act on the scope you did not see. A list or plan now belongs to one scope and is dropped when you leave it.
 - **Window, fixed:** when the list changed under a selection, the selection stayed on the row number and moved to other skills. It now follows the skills you picked, and removing several lists their names first.
 - **Window, fixed:** Activity kept env values, headers and logins of `mcp add` in plain text. They are masked and the log file is private. Lines written by older versions stay until you clear Activity.
+- **Window, fixed:** a second press of Apply ran the plan twice, and a failed Apply or refused input could look like a success. Failures now stay on screen, newest first.
 - **Window, fixed:** the MCP server form also sent what you had typed for another transport, so a command server could be refused because of headers you no longer saw.
 - **Window, fixed:** in a short window failures no longer push the list down to one row, and in a narrow one the Install tabs and the provider filter are no longer cut off.
 

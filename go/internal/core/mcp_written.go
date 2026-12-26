@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/ngosangns/synca/go/internal/logx"
@@ -89,26 +88,19 @@ func mcpTableKey(agent AgentKind) string {
 
 // readMcpTable reads an agent config and its server table. A missing or empty
 // file has neither.
-func readMcpTable(path string, agent AgentKind) (root, servers map[string]any, err error) {
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
-	}
+func readMcpTable(path string, agent AgentKind) (root, servers map[string]any, was fileText, err error) {
 	if agent == AgentGrok {
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return nil, nil, err
+		if was, err = readText(path); err != nil {
+			return nil, nil, was, err
 		}
-		if strings.TrimSpace(string(text)) == "" {
-			return nil, nil, nil
+		if _, err := toml.Decode(string(was.data), &root); err != nil {
+			return nil, nil, was, fmt.Errorf("%s: %w", path, err)
 		}
-		if _, err := toml.Decode(string(text), &root); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
-		}
-	} else if root, err = readJSONObject(path); err != nil {
-		return nil, nil, err
+	} else if root, was, err = readJSONObject(path); err != nil {
+		return nil, nil, was, err
 	}
 	servers, _ = root[mcpTableKey(agent)].(map[string]any)
-	return root, servers, nil
+	return root, servers, was, nil
 }
 
 func mcpEntryHash(entry any) string {
@@ -122,7 +114,7 @@ func mcpEntryHash(entry any) string {
 
 // mcpEntryHashAt is the hash of server's entry in path, or "" when it is absent.
 func mcpEntryHashAt(path string, agent AgentKind, server string) (name, hash string) {
-	_, servers, err := readMcpTable(path, agent)
+	_, servers, _, err := readMcpTable(path, agent)
 	if err != nil {
 		return server, ""
 	}
