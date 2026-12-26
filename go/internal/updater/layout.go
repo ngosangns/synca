@@ -12,6 +12,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// step is called before each change to the installed command. Tests replace it
+// with a panic to stop an update there, the way a killed process would stop.
+var step = func() {}
+
 type layout struct {
 	link string
 	dir  string
@@ -124,9 +128,8 @@ func ensureLinkUnchanged(link string, expected *fileIdentity) error {
 
 // undoRotation puts a rotated install back. previous is the file rotateIntoPlace
 // moved aside; the new bytes return to partial so the partial guard can delete them.
-func undoRotation(partial, dest string, previous *string, sameVersion bool) {
+func undoRotation(dest string, previous *string, sameVersion bool) {
 	if previous != nil {
-		_ = os.Rename(dest, partial)
 		_ = os.Rename(*previous, dest)
 	} else if !sameVersion {
 		_ = os.Remove(dest)
@@ -154,15 +157,16 @@ func rotateIntoPlace(source, dest string) (*string, error) {
 				return nil, fmt.Errorf("cannot replace %s: %v", backup, err)
 			}
 		}
-		if err := os.Rename(dest, backup); err != nil {
-			return nil, fmt.Errorf("cannot move %s aside: %v", dest, err)
+		step()
+		// A second name, not a move: dest may be the running command, and it
+		// must exist at every moment.
+		if err := os.Link(dest, backup); err != nil {
+			return nil, fmt.Errorf("cannot keep a copy of %s: %v", dest, err)
 		}
 		previous = &backup
 	}
+	step()
 	if err := os.Rename(source, dest); err != nil {
-		if previous != nil {
-			_ = os.Rename(*previous, dest)
-		}
 		return nil, fmt.Errorf("cannot install %s: %v", dest, err)
 	}
 	return previous, nil
@@ -247,9 +251,11 @@ func placeSymlink(link, target string) error {
 		return fmt.Errorf("cannot create %s: %v", parent, err)
 	}
 	tmp := filepath.Join(parent, "."+app.name+"-link-"+uuid.NewString())
+	step()
 	if err := os.Symlink(target, tmp); err != nil {
 		return fmt.Errorf("cannot symlink %s: %v", link, err)
 	}
+	step()
 	if err := os.Rename(tmp, link); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("cannot replace %s: %v", link, err)
