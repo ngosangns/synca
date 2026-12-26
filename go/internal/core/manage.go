@@ -313,6 +313,9 @@ func planAddMcp(scope Scope, cwd, name string, norm *McpNormalized, agentsFilter
 			Kind: "write_mcp_agent", Path: r.Path, Agent: r.Agent.String(), Server: key,
 		})
 	}
+	if norm != nil {
+		noteDroppedCredentials(plan, norm, addAgain(scope))
+	}
 	return plan, nil
 }
 

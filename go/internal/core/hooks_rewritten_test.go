@@ -68,3 +68,47 @@ func TestEditedHookEntryIsNotDoubled(t *testing.T) {
 		t.Fatalf("keep-source did not restore the hub version:\n%s", got)
 	}
 }
+
+// One script for two tools: the entry of one hook is never taken for an edited
+// entry of the other.
+func TestHooksSharingACommandStayApart(t *testing.T) {
+	for _, policy := range []ConflictPolicy{ConflictSkip, ConflictKeepSource} {
+		_, settings := rewrittenHome(t)
+		web := Hook{Event: EventPreToolUse, Tools: []string{"web"}, Handler: HookHandler{Command: "run-guard"}}
+		shell := web
+		shell.Tools = []string{"shell"}
+		saveHub(t, map[string]Hook{"a-web": web, "b-shell": shell})
+		trustAll(t)
+		syncHooks(t, []AgentKind{AgentClaude}, ConflictSkip)
+		dropWeb := func() {
+			var doc map[string]map[string][]map[string]any
+			if err := json.Unmarshal([]byte(readFile(t, settings)), &doc); err != nil {
+				t.Fatal(err)
+			}
+			var kept []map[string]any
+			for _, g := range doc["hooks"]["PreToolUse"] {
+				if g["matcher"] == "Bash" {
+					kept = append(kept, g)
+				}
+			}
+			doc["hooks"]["PreToolUse"] = kept
+			data, _ := json.Marshal(doc)
+			writeFile(t, settings, string(data))
+		}
+
+		dropWeb()
+		syncHooks(t, []AgentKind{AgentClaude}, policy)
+		if got := readFile(t, settings); strings.Count(got, "run-guard") != 2 || !strings.Contains(got, "WebFetch") || !strings.Contains(got, `"Bash"`) {
+			t.Fatalf("%s: both hooks should be there:\n%s", policy, got)
+		}
+
+		dropWeb()
+		saveHub(t, map[string]Hook{"b-shell": shell})
+		plan, _ := syncHooks(t, []AgentKind{AgentClaude}, policy)
+		for _, a := range plan.Actions {
+			if a.Hook == "a-web" && a.Reason != "already_absent" {
+				t.Fatalf("%s: removing the absent hook: %+v", policy, a)
+			}
+		}
+	}
+}

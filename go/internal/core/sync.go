@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/ngosangns/synca/go/internal/logx"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1101,26 +1100,12 @@ func mergeEnv(obj map[string]any, existing any) {
 	}
 }
 
-// sameServerOrigin is false when both entries name a URL and they are not the
-// same scheme, host and port: a header is usually a credential for one server.
-func sameServerOrigin(next, old map[string]any) bool {
-	a, b := urlFrom(next), urlFrom(old)
-	if a == nil || b == nil {
-		return true
-	}
-	ua, ea := url.Parse(*a)
-	ub, eb := url.Parse(*b)
-	if ea != nil || eb != nil || ua.Host == "" || ub.Host == "" {
-		return *a == *b
-	}
-	return ua.Scheme == ub.Scheme && strings.EqualFold(ua.Host, ub.Host)
-}
-
 // mergeHeaders preserves header values already in a config, so a sync that
-// only knows header names from another agent never drops a secret.
+// only knows header names from another agent never drops a secret. The caller
+// has checked that both entries are the same server.
 func mergeHeaders(obj map[string]any, existing any) {
 	old, ok := existing.(map[string]any)
-	if !ok || !sameServerOrigin(obj, old) {
+	if !ok {
 		return
 	}
 	oldHeaders, ok := old["headers"].(map[string]any)
@@ -1279,7 +1264,7 @@ func writeMcpServersJSON(path, server string, norm *McpNormalized, merge bool) e
 	name := entryName(servers, server)
 	obj := NormalizedToJSON(norm)
 	keepForeignKeys(obj, servers[name], norm)
-	if merge {
+	if old, ok := servers[name].(map[string]any); ok && merge && sameMcpServer(norm, jsonToNormalized(old)) {
 		mergeEnv(obj, servers[name])
 		mergeHeaders(obj, servers[name])
 	}
@@ -1330,7 +1315,7 @@ func writeOpencode(path, server string, norm *McpNormalized, merge bool) error {
 	obj := opencodeEntry(norm)
 	keepForeignKeys(obj, mcp[name], norm)
 	// preserve env (either key spelling) and headers from the existing entry
-	if old, ok := mcp[name].(map[string]any); ok && merge {
+	if old, ok := mcp[name].(map[string]any); ok && merge && sameMcpServer(norm, jsonToNormalized(old)) {
 		var oldEnv map[string]any
 		if e, ok := old["environment"].(map[string]any); ok {
 			oldEnv = e
@@ -1400,7 +1385,7 @@ func writeGrokToml(path, server string, norm *McpNormalized, merge bool) error {
 	// The new values win; merge only keeps keys the new definition lacks.
 	for key, values := range map[string]map[string]string{"env": norm.Env, "headers": norm.Headers} {
 		out := map[string]any{}
-		if prev, ok := old[key].(map[string]any); ok && merge && (key == "env" || sameServerOrigin(tbl, old)) {
+		if prev, ok := old[key].(map[string]any); ok && merge && sameMcpServer(norm, tomlToNormalized(old)) {
 			for k, v := range prev {
 				out[k] = v
 			}

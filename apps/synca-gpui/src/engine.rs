@@ -1511,6 +1511,19 @@ pub fn plan_notes(output: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What an applied plan reports as done, and what it did not carry over: env and
+/// header names of a server that became another one.
+pub fn applied_message(title: &str, output: &str) -> String {
+    let mut message = format!("Applied: {title}");
+    for note in plan_notes(output) {
+        if note.starts_with("credentials not carried over") {
+            message.push('\n');
+            message.push_str(&note);
+        }
+    }
+    message
+}
+
 /// `4082959` -> `4.1M`, `1200` -> `1.2k`, `950` -> `950`.
 pub fn format_installs(count: u64) -> String {
     let (value, unit) = if count < 1_000 {

@@ -268,10 +268,13 @@ type HookLockFile struct {
 }
 
 type HookLockEntry struct {
-	Event        string `json:"event"`
-	EntryHash    string `json:"entryHash"`
-	Command      string `json:"command,omitempty"`
-	CreatedEvent bool   `json:"createdEvent,omitempty"`
+	Event     string `json:"event"`
+	EntryHash string `json:"entryHash"`
+	Command   string `json:"command,omitempty"`
+	// Matcher tells this entry from another hook's with the same command after
+	// a person edited it. Nil in a lock written by 0.10.0 or older.
+	Matcher      *string `json:"matcher,omitempty"`
+	CreatedEvent bool    `json:"createdEvent,omitempty"`
 	// Adopted: the entry was already in the file, so synca never removes or
 	// overwrites it.
 	Adopted bool `json:"adopted,omitempty"`

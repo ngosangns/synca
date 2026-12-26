@@ -20,6 +20,8 @@ type McpRegistryOptions struct {
 	Headers     map[string]string
 	Args        map[string]string
 	Enabled     *bool
+	// AllowMissing leaves out a required env or header that has no value.
+	AllowMissing bool
 }
 
 var (
@@ -391,7 +393,7 @@ func normalizeRegistryRemote(server *mcpregistry.Server, remote *mcpregistry.Rem
 		}
 		skipped = append(skipped, name)
 	}
-	if len(missing) > 0 {
+	if len(missing) > 0 && !r.allowMissing {
 		return nil, nil, fmt.Errorf("registry requires header(s) %s; pass --header NAME=VALUE", strings.Join(missing, ", "))
 	}
 	sort.Strings(headers)
@@ -441,6 +443,7 @@ type registryResolver struct {
 	vars         map[string]string
 	usedArgs     map[string]bool
 	posIndex     int
+	allowMissing bool
 }
 
 func newRegistryResolver(opts McpRegistryOptions) (*registryResolver, error) {
@@ -449,6 +452,7 @@ func newRegistryResolver(opts McpRegistryOptions) (*registryResolver, error) {
 		argOverrides: map[string]string{},
 		vars:         map[string]string{},
 		usedArgs:     map[string]bool{},
+		allowMissing: opts.AllowMissing,
 	}
 	for k, v := range opts.Env {
 		name := strings.TrimSpace(k)
@@ -511,7 +515,7 @@ func (r *registryResolver) resolveEnv(decls []mcpregistry.EnvVar) (map[string]st
 		r.vars[name] = val
 		env[name] = val
 	}
-	if len(missing) > 0 {
+	if len(missing) > 0 && !r.allowMissing {
 		return nil, fmt.Errorf("missing required env: %s (pass --env NAME=VALUE)", strings.Join(missing, ", "))
 	}
 	for k, v := range r.envOverrides {

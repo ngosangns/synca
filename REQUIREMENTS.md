@@ -50,7 +50,7 @@ Each scope lists Skills and MCP servers.
 
 ### MCP
 1. Upsert into the home the origin selects (`.agents/mcp.json` for a registry server, `.synca/local/mcp.json` otherwise), then write each managed agent, including project `.mcp.json` for Claude. A copy in the other home is removed.
-2. Writers per agent format (TOML↔JSON↔OpenCode `mcp`; command string↔argv; type/transport; preserve existing env secrets on target if source lacks key).
+2. Writers per agent format (TOML↔JSON↔OpenCode `mcp`; command string↔argv; type/transport; preserve existing env and header values on the target if the source lacks the key and it is the same server: same URL origin, or same package or program).
 3. Support sync one / sync all missing / selected agents; dry-run preview.
 
 ### Hooks

@@ -188,7 +188,7 @@ func TestSkillConflictKeepSourceOverwrites(t *testing.T) {
 
 func TestMcpHubMergePreservesTargetEnvSecrets(t *testing.T) {
 	hub := filepath.Join(t.TempDir(), "mcp.json")
-	mustWrite(t, hub, `{"mcpServers":{"svc":{"type":"stdio","command":"old","env":{"SECRET":"keep-me","SHARED":"old"}}}}`)
+	mustWrite(t, hub, `{"mcpServers":{"svc":{"type":"stdio","command":"new","args":["--old"],"env":{"SECRET":"keep-me","SHARED":"old"}}}}`)
 
 	norm := &McpNormalized{
 		Transport: "stdio",
@@ -213,7 +213,7 @@ func TestMcpHubMergePreservesTargetEnvSecrets(t *testing.T) {
 // Source env values win; keys only the target has (secrets) are kept.
 func TestMcpHubMergeSourceEnvWins(t *testing.T) {
 	hub := filepath.Join(t.TempDir(), "mcp.json")
-	mustWrite(t, hub, `{"mcpServers":{"svc":{"type":"stdio","command":"old","env":{"SECRET":"keep-me","SHARED":"old"}}}}`)
+	mustWrite(t, hub, `{"mcpServers":{"svc":{"type":"stdio","command":"new","args":["--old"],"env":{"SECRET":"keep-me","SHARED":"old"}}}}`)
 
 	norm := &McpNormalized{
 		Transport: "stdio",
@@ -242,7 +242,7 @@ func TestMcpHubMergeSourceEnvWins(t *testing.T) {
 
 func TestMcpOpencodeWriterUsesLocalRemoteSchemaAndKeepsEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "opencode.json")
-	mustWrite(t, path, `{"mcp":{"svc":{"type":"local","command":["old"],"environment":{"SECRET":"keep"}}}}`)
+	mustWrite(t, path, `{"mcp":{"svc":{"type":"local","command":["uvx","serve==1.0"],"environment":{"SECRET":"keep"}}}}`)
 	stdio := &McpNormalized{
 		Transport: "stdio",
 		Command:   []string{"uvx"},

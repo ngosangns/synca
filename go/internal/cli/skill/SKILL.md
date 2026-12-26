@@ -197,6 +197,8 @@ Installed at `~/.synca/local/skills/synca/scripts/` (or `<skill-dir>/scripts/` i
 
 `mcp list` masks every env value as `••••••`. A URL password and a secret-looking arg (`--token=…`, an `Authorization` header) are masked the same way. `env_keys` stay visible. Do not pass `--reveal` unless the user asked for the value.
 
+`mcp add`, `import` and `update` keep the env and header values a config already has only while the server is the same one: the same URL scheme, host and port, or a command that runs the same package or program (another version or flag is the same). Otherwise the values the new definition does not set are removed, the plan and result notes name them (never their values) and say how to set them again, and the old files are in synca's backups. Tell the user about any such note.
+
 `mcp add --env KEY=VAL --dry-run` prints the key with a masked value; `mcp install` never prints env, header or variable values, even in errors. A hook command that embeds a secret is rejected at `hooks add`.
 
 ## Failures

@@ -2675,7 +2675,7 @@ fn apply_now(
         failures += 1;
     }
     if failures == 0 {
-        Ok(format!("Applied: {}", plan.title))
+        Ok(engine::applied_message(&plan.title, &result.text()))
     } else {
         Err(format!("{failures} step(s) failed — see Activity"))
     }
@@ -5510,6 +5510,19 @@ mod view_tests {
             last = now;
         }
         const { assert!(COL_ORIGIN_W >= 40., "fits the word remote") };
+    }
+
+    #[test]
+    fn the_result_names_the_credentials_not_carried_over() {
+        let applied = r#"{"notes":["add mcp 'a' to hub + agents","credentials not carried over for a: env TOKEN."],"actions":[]}"#;
+        assert_eq!(
+            engine::applied_message("Add a", applied),
+            "Applied: Add a\ncredentials not carried over for a: env TOKEN."
+        );
+        assert_eq!(
+            engine::applied_message("Add a", r#"{"notes":[]}"#),
+            "Applied: Add a"
+        );
     }
 
     #[test]

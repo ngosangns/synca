@@ -118,12 +118,20 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 			opts.Transport = entry.Variant
 		}
 		_, next, _, err := McpFromRegistry(&rec.Server, opts)
+		if err == nil && !sameMcpServer(next, &current) {
+			// The registry now points somewhere else: build it without the
+			// values that were set for the old server.
+			opts.Env, opts.Headers, opts.AllowMissing = nil, nil, true
+			_, next, _, err = McpFromRegistry(&rec.Server, opts)
+		}
 		if err != nil {
 			plan.Notes = append(plan.Notes, fmt.Sprintf("failed: %s (%v)", key, err))
 			plan.Failed = append(plan.Failed, key)
 			continue
 		}
-		carryOver(next, &current)
+		if sameMcpServer(next, &current) {
+			carryOver(next, &current)
+		}
 		oldVersion, newVersion := entry.Version, strings.TrimSpace(rec.Server.Version)
 		if newVersion == "" {
 			newVersion = "unknown"
@@ -156,6 +164,9 @@ func PlanUpdateMcp(scope Scope, cwd string, keys []string, agentsFilter []AgentK
 			},
 		})
 	}
+	noteDroppedCredentials(plan, nil, func(key, flags string) string {
+		return fmt.Sprintf("synca mcp install %s --name %s --scope %s --force %s", entries[key].Source, key, scope, flags)
+	})
 	if changed == 0 && len(plan.Actions) == 0 && len(plan.Failed) == 0 {
 		plan.Notes = append(plan.Notes, "nothing to update")
 	}

@@ -200,16 +200,108 @@ func firstCommand(raw []byte) string {
 	return g.Hooks[0].Command
 }
 
-func findItemByCommand(ev *hooksEvent, cmd string) int {
+// findItemByCommand finds an entry that runs cmd and is not skip's.
+func findItemByCommand(ev *hooksEvent, cmd string, skip func([]byte) bool) int {
 	if ev == nil || cmd == "" {
 		return -1
 	}
 	for i, it := range ev.items {
-		if firstCommand(it) == cmd {
+		if firstCommand(it) == cmd && !skip(it) {
 			return i
 		}
 	}
 	return -1
+}
+
+func itemMatcher(raw []byte) string {
+	var g hookGroupJSON
+	_ = json.Unmarshal(raw, &g)
+	return g.Matcher
+}
+
+// hookClaims tells the entries of one synca hook from those of another: one
+// script often serves several hooks, so the command alone does not.
+type hookClaims struct {
+	desired map[string]*renderedHook
+	held    map[string]bool
+	lock    map[string]HookLockEntry
+	written map[string]HookLockEntry // what this plan records
+	edited  map[string]bool          // hand-edited entries already given to a hook
+}
+
+// wanted reports that a hook other than id keeps the entry with this hash.
+func (c hookClaims) wanted(id, event, hash string) bool {
+	for other, rh := range c.desired {
+		if other != id && rh.Event == event && rh.Hash == hash {
+			return true
+		}
+	}
+	for other, le := range c.lock {
+		if other != id && c.held[other] && le.Event == event && le.EntryHash == hash {
+			return true
+		}
+	}
+	return false
+}
+
+// owner is the lock entry of another hook for an entry synca itself added.
+func (c hookClaims) owner(id, event, hash string) (HookLockEntry, bool) {
+	for _, entries := range []map[string]HookLockEntry{c.written, c.lock} {
+		for other, le := range entries {
+			if other != id && !le.Adopted && le.Event == event && le.EntryHash == hash {
+				return le, true
+			}
+		}
+	}
+	return HookLockEntry{}, false
+}
+
+// notOf reports that an entry of event is not hook id's edited by hand: it is
+// exactly another hook's, or has the matcher of another hook with the command.
+func (c hookClaims) notOf(id, event, cmd string) func([]byte) bool {
+	return func(it []byte) bool {
+		hash, plain := compactHash(it), reorderedHash(it)
+		if c.edited[event+" "+hash] {
+			return true
+		}
+		for _, entries := range []map[string]HookLockEntry{c.written, c.lock} {
+			for other, le := range entries {
+				if other != id && le.Event == event && (le.EntryHash == hash || le.EntryHash == plain) {
+					return true
+				}
+			}
+		}
+		for other, rh := range c.desired {
+			if other != id && rh.Event == event && (rh.Hash == hash || rh.Hash == plain) {
+				return true
+			}
+		}
+		matcher := itemMatcher(it)
+		if mine := c.desired[id]; mine != nil && itemMatcher(mine.Group) == matcher {
+			return false
+		}
+		if le, ok := c.lock[id]; ok && le.Matcher != nil && *le.Matcher == matcher {
+			return false
+		}
+		// A matcher no hook has was edited by hand: the entry may be this one.
+		for other, rh := range c.desired {
+			if other != id && rh.Event == event && firstCommand(rh.Group) == cmd && itemMatcher(rh.Group) == matcher {
+				return true
+			}
+		}
+		for other, le := range c.lock {
+			if other != id && le.Event == event && le.Command == cmd && le.Matcher != nil && *le.Matcher == matcher {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// lockEntry records the rendered hook.
+func lockEntry(rh *renderedHook) HookLockEntry {
+	matcher := itemMatcher(rh.Group)
+	return HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), Matcher: &matcher}
 }
 
 func removeItem(doc *hooksDoc, event string, idx int, createdEvent bool) {
@@ -260,6 +352,8 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 	edit := &hookFileEdit{agent: ad.agent, path: path, existed: existed, preHash: bytesHash(data), lockSet: map[string]HookLockEntry{}}
 	changed := false
 
+	claims := hookClaims{desired: desired, held: held, lock: lockEntries, written: edit.lockSet, edited: map[string]bool{}}
+
 	order := make([]string, 0, len(desired))
 	for _, id := range ids {
 		if desired[id] != nil {
@@ -276,17 +370,29 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 			if ev == nil {
 				ev = &hooksEvent{name: rh.Event}
 				doc.events = append(doc.events, ev)
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), CreatedEvent: true}
+				entry := lockEntry(rh)
+				entry.CreatedEvent = true
+				edit.lockSet[id] = entry
 			} else {
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group)}
+				edit.lockSet[id] = lockEntry(rh)
 			}
 			ev.items = append(ev.items, append([]byte(nil), rh.Group...))
 			act.Kind = kind
 			changed = true
 		}
+		// adopt records an entry that is already in the file. One another hook
+		// added is synca's, and shared.
+		adopt := func() HookLockEntry {
+			entry := lockEntry(rh)
+			entry.Adopted = true
+			if owner, ok := claims.owner(id, rh.Event, rh.Hash); ok {
+				entry.Adopted, entry.CreatedEvent = false, owner.CreatedEvent
+			}
+			return entry
+		}
 		switch {
 		case inLock && le.EntryHash == rh.Hash && le.Event == rh.Event:
-			mod := findItemByCommand(ev, le.Command)
+			mod := findItemByCommand(ev, le.Command, claims.notOf(id, rh.Event, le.Command))
 			switch {
 			case same >= 0:
 				act.Kind = "skip_hook_same"
@@ -296,11 +402,14 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 			case policy == ConflictKeepSource:
 				// Edited by hand: a second copy would run beside it.
 				ev.items[mod] = append([]byte(nil), rh.Group...)
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), CreatedEvent: le.CreatedEvent}
+				entry := lockEntry(rh)
+				entry.CreatedEvent = le.CreatedEvent
+				edit.lockSet[id] = entry
 				act.Kind = "update_hook"
 				act.Reason = "keep-source"
 				changed = true
 			default:
+				claims.edited[rh.Event+" "+compactHash(ev.items[mod])] = true
 				act.Kind = "conflict_hook"
 				act.Reason = "modified_externally"
 			}
@@ -309,14 +418,28 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 			oldIdx := findItem(oldEv, le.EntryHash)
 			switch {
 			case same >= 0:
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), Adopted: true}
+				entry := adopt()
 				act.Kind = "adopt_hook"
+				// The entry this hook had before would go on running.
+				if oldIdx >= 0 && !le.Adopted && !claims.wanted(id, le.Event, le.EntryHash) {
+					if le.Event == rh.Event {
+						entry.CreatedEvent = entry.CreatedEvent || le.CreatedEvent
+					}
+					removeItem(doc, le.Event, oldIdx, le.CreatedEvent)
+					act.Kind = "update_hook"
+					changed = true
+				}
+				edit.lockSet[id] = entry
 			case oldIdx >= 0 && le.Adopted:
 				write("write_hook")
 				act.Reason = "kept_old_entry_synca_did_not_add"
+			case oldIdx >= 0 && claims.wanted(id, le.Event, le.EntryHash):
+				write("write_hook")
 			case oldIdx >= 0 && le.Event == rh.Event:
 				oldEv.items[oldIdx] = append([]byte(nil), rh.Group...)
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), CreatedEvent: le.CreatedEvent}
+				entry := lockEntry(rh)
+				entry.CreatedEvent = le.CreatedEvent
+				edit.lockSet[id] = entry
 				act.Kind = "update_hook"
 				changed = true
 			case oldIdx >= 0:
@@ -324,14 +447,17 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 				ev = doc.find(rh.Event)
 				write("update_hook")
 			default:
-				if mod := findItemByCommand(oldEv, le.Command); mod >= 0 {
+				if mod := findItemByCommand(oldEv, le.Command, claims.notOf(id, le.Event, le.Command)); mod >= 0 {
 					if policy == ConflictKeepSource {
 						oldEv.items[mod] = append([]byte(nil), rh.Group...)
-						edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), CreatedEvent: le.CreatedEvent}
+						entry := lockEntry(rh)
+						entry.CreatedEvent = le.CreatedEvent
+						edit.lockSet[id] = entry
 						act.Kind = "update_hook"
 						act.Reason = "keep-source"
 						changed = true
 					} else {
+						claims.edited[le.Event+" "+compactHash(oldEv.items[mod])] = true
 						act.Kind = "conflict_hook"
 						act.Reason = "modified_externally"
 					}
@@ -342,7 +468,7 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 			}
 		default:
 			if same >= 0 {
-				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), Adopted: true}
+				edit.lockSet[id] = adopt()
 				act.Kind = "adopt_hook"
 			} else {
 				write("write_hook")
@@ -363,7 +489,7 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 		act := HookAction{Kind: "remove_hook", Hook: id, Agent: agent, Path: path, Event: le.Event}
 		ev := doc.find(le.Event)
 		switch idx := findItem(ev, le.EntryHash); {
-		case idx < 0 && findItemByCommand(ev, le.Command) >= 0:
+		case idx < 0 && findItemByCommand(ev, le.Command, claims.notOf(id, le.Event, le.Command)) >= 0:
 			// Edited by hand since: it is the person's now.
 			act.Kind = "keep_hook"
 			act.Reason = "modified_externally"
@@ -372,6 +498,9 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 		case le.Adopted:
 			act.Kind = "keep_hook"
 			act.Reason = "synca_did_not_add_it"
+		case claims.wanted(id, le.Event, le.EntryHash):
+			act.Kind = "keep_hook"
+			act.Reason = "shared_with_another_hook"
 		default:
 			removeItem(doc, le.Event, idx, le.CreatedEvent)
 			changed = true
@@ -451,7 +580,7 @@ func planOwnFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []string, 
 		case desired[id] != nil:
 			rh := desired[id]
 			place(rh.Event, rh.Group)
-			finalEntries = append(finalEntries, placed{id, HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group)}})
+			finalEntries = append(finalEntries, placed{id, lockEntry(rh)})
 		case held[id]:
 			if le, ok := lockEntries[id]; ok && oldDoc != nil {
 				if idx := findItem(oldDoc.find(le.Event), le.EntryHash); idx >= 0 {
