@@ -158,3 +158,43 @@ func TestClearProviderRootLinkAndNeededCopies(t *testing.T) {
 		t.Errorf("cursor lost its skill: %v %v", err, log)
 	}
 }
+
+// A link the person pointed somewhere else stays: only a conflict they resolve
+// replaces it.
+func TestALinkToSomethingElseIsKept(t *testing.T) {
+	home := realTempHome(t)
+	writeSkill(t, filepath.Join(home, "store"), "s", "# synca's")
+	writeSkill(t, filepath.Join(home, "mine"), "s", "# my fork")
+	link := filepath.Join(home, ".claude/skills/s")
+	mustMkdir(t, filepath.Dir(link))
+	if err := os.Symlink(filepath.Join(home, "mine/s"), link); err != nil {
+		t.Fatal(err)
+	}
+	var log []string
+	if err := ForceSymlink(link, filepath.Join(home, "store/s"), "claude", &log); err != nil {
+		t.Fatal(err)
+	}
+	if dest, _ := os.Readlink(link); dest != filepath.Join(home, "mine/s") {
+		t.Errorf("retargeted to %s: %v", dest, log)
+	}
+}
+
+// On a file system that ignores letter case, the folder to link may be the only
+// copy under another spelling. It is never moved aside.
+func TestAnotherSpellingOfTheTargetIsNotReplaced(t *testing.T) {
+	home := realTempHome(t)
+	writeSkill(t, filepath.Join(home, "skills"), "Mine", "# only copy")
+	target := filepath.Join(home, "skills/Mine")
+	link := filepath.Join(home, "skills/mine")
+	if !sameFile(link, target) {
+		t.Skip("this file system tells the two names apart")
+	}
+	var log []string
+	if err := replaceWithSymlink(link, target, "claude", &log); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Lstat(target)
+	if err != nil || !st.IsDir() {
+		t.Fatalf("the folder is gone: %v %v", err, log)
+	}
+}
