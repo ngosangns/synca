@@ -433,6 +433,8 @@ fn parse_rfc3339(text: &str) -> Option<i64> {
         return None;
     }
     // Days from the civil date (Howard Hinnant's algorithm).
+    // Its year starts in March, so January and February belong to the year before.
+    let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
     let year_of_era = year - era * 400;
     let day_of_era = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
@@ -3060,6 +3062,16 @@ mod tests {
             .as_secs() as i64;
         let then = parse_rfc3339("2026-01-01T00:00:00.000Z").unwrap();
         assert_eq!(then, 1_767_225_600);
+        // January and February, a leap day, and the first day after it.
+        for (stamp, secs) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("2027-02-28T23:59:59Z", 1_803_859_199),
+            ("2028-02-29T00:00:00Z", 1_835_395_200),
+            ("2028-03-01T00:00:00Z", 1_835_481_600),
+            ("2026-12-31T23:59:59Z", 1_798_761_599),
+        ] {
+            assert_eq!(parse_rfc3339(stamp), Some(secs), "{stamp}");
+        }
         let ago = now - then;
         let shown = probe_age("2026-01-01T00:00:00.000Z").unwrap();
         if ago >= 86_400 {
