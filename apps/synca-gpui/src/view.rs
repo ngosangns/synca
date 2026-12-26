@@ -2,9 +2,9 @@
 //! the dialogs and the messages. Every control is a GPUI Kit part.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -653,15 +653,19 @@ impl SyncaWindow {
                     .icon(IconName::FolderPlus)
                     .tooltip("Add a workspace folder")
                     .on_click(cx.listener(|_this, _, _, cx| {
+                        let picked = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Add Workspace".into()),
+                        });
                         cx.spawn(async move |this, cx| {
-                            let picked = cx
-                                .background_spawn(async {
-                                    ns_ui::choose_folder("Choose a workspace folder")
-                                })
-                                .await;
+                            let Ok(Ok(Some(paths))) = picked.await else {
+                                return;
+                            };
                             this.update(cx, |this, cx| {
-                                if let Some(path) = picked {
-                                    this.add_project(path.trim_end_matches('/').to_string(), cx);
+                                if let Some(path) = paths.first() {
+                                    this.add_project(path.display().to_string(), cx);
                                 }
                             })
                             .ok();
@@ -1043,8 +1047,8 @@ fn row_menu(
         .item(
             PopupMenuItem::new(if one { "Copy key" } else { "Copy keys" })
                 .icon(IconName::Copy)
-                .on_click(move |_, _, _| {
-                    ns_ui::copy_text(&copy_keys);
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_keys.clone()));
                 }),
         );
     if let Some(path) = path {
@@ -1054,8 +1058,8 @@ fn row_menu(
             .item(
                 PopupMenuItem::new("Copy path")
                     .icon(IconName::Copy)
-                    .on_click(move |_, _, _| {
-                        ns_ui::copy_text(&copy);
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                     }),
             )
             .item(

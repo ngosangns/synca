@@ -1,6 +1,7 @@
 //! Command lines for the synca CLI, plus the project list and the activity log
 //! the Swift app already stores. The CLI remains the only writer of skills and MCP.
 
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -409,39 +410,18 @@ pub fn probe_age(timestamp: &str) -> Option<String> {
     })
 }
 
-/// Parses the fixed Go timestamp shape (`2006-01-02T15:04:05.000Z`) into Unix
-/// seconds without pulling in a date crate.
+/// Unix seconds of the CLI's timestamp (`2006-01-02T15:04:05.000Z`). A time
+/// without a zone is UTC.
 fn parse_rfc3339(text: &str) -> Option<i64> {
-    let (date, rest) = text.split_once('T')?;
-    let mut date = date.split('-');
-    let year: i64 = date.next()?.parse().ok()?;
-    let month: i64 = date.next()?.parse().ok()?;
-    let day: i64 = date.next()?.parse().ok()?;
-    let time = rest.trim_end_matches('Z');
-    let time = time.split('.').next().unwrap_or(time);
-    let mut time = time.split(':');
-    let hour: i64 = time.next()?.parse().ok()?;
-    let minute: i64 = time.next()?.parse().ok()?;
-    let second: i64 = time.next().unwrap_or("0").parse().ok()?;
-    let in_range = (0..=9999).contains(&year)
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-        && (0..24).contains(&hour)
-        && (0..60).contains(&minute)
-        && (0..=60).contains(&second);
-    if !in_range {
+    // A date alone is not a probe time.
+    if !text.contains('T') {
         return None;
     }
-    // Days from the civil date (Howard Hinnant's algorithm).
-    // Its year starts in March, so January and February belong to the year before.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let day_of_era = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let day_number = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
-        + day_of_era
-        - 719_468;
-    Some(((day_number * 24 + hour) * 60 + minute) * 60 + second)
+    let at: Timestamp = text.parse().ok().or_else(|| {
+        let local: DateTime = text.parse().ok()?;
+        Some(local.to_zoned(TimeZone::UTC).ok()?.timestamp())
+    })?;
+    Some(at.as_second())
 }
 
 pub fn remove_mcp(
@@ -3080,6 +3060,8 @@ mod tests {
         for bad in [
             "2026-13-01T00:00:00Z",
             "2026-01-32T00:00:00Z",
+            // Not a day of that year: the CLI cannot write it.
+            "2027-02-29T00:00:00Z",
             "2026-01-01",
             "xT1:2:3Z",
         ] {
@@ -3163,7 +3145,7 @@ mod properties {
 
         /// Ages only grow, and a time in the future reads as now.
         #[test]
-        fn probe_age_reads_the_cli_timestamp(y in 1970i64..2100, mo in 1u32..13, d in 1u32..29, h in 0u32..24, mi in 0u32..60, s in 0u32..60) {
+        fn probe_age_reads_the_cli_timestamp(y in 1970i64..2100, mo in 1u32..13, d in 1u32..28, h in 0u32..24, mi in 0u32..60, s in 0u32..60) {
             let at = |d: u32| parse_rfc3339(&format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.000Z")).unwrap();
             prop_assert_eq!(at(d + 1) - at(d), 86_400);
             prop_assert_eq!(at(d).rem_euclid(86_400), i64::from(h * 3600 + mi * 60 + s));
