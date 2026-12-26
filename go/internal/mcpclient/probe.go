@@ -684,21 +684,29 @@ func newSSETransport(ctx context.Context, spec Spec) (*sseTransport, error) {
 	}
 	endpoint := make(chan string, 1)
 	go t.read(resp.Body, endpoint)
+	var ep string
 	select {
-	case ep := <-endpoint:
-		// The server names where to post, and posts carry the configured headers.
-		if got, err := url.Parse(ep); err != nil || !sameServer(u, got) {
-			t.close()
-			return nil, fmt.Errorf("%s named an SSE endpoint on another server", redactURL(spec.URL))
+	case ep = <-endpoint:
+	case <-t.done: // the stream is over; it may have named the endpoint first
+		select {
+		case ep = <-endpoint:
+		default:
 		}
-		t.endpoint = ep
 	case <-time.After(10 * time.Second):
-		t.close()
-		return nil, fmt.Errorf("%s never sent an SSE endpoint event", redactURL(spec.URL))
 	case <-ctx.Done():
 		t.close()
 		return nil, ctx.Err()
 	}
+	if ep == "" {
+		t.close()
+		return nil, fmt.Errorf("%s never sent an SSE endpoint event", redactURL(spec.URL))
+	}
+	// The server names where to post, and posts carry the configured headers.
+	if got, err := url.Parse(ep); err != nil || !sameServer(u, got) {
+		t.close()
+		return nil, fmt.Errorf("%s named an SSE endpoint on another server", redactURL(spec.URL))
+	}
+	t.endpoint = ep
 	return t, nil
 }
 
@@ -842,7 +850,10 @@ func newStdioTransport(ctx context.Context, spec Spec) (*stdioTransport, error) 
 	return t, nil
 }
 
+// read passes on the replies and closes the channel when the server stops
+// writing, so a call never waits for a server that has exited.
 func (t *stdioTransport) read(stdout io.Reader) {
+	defer close(t.replies)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), maxDefinitions)
 	for scanner.Scan() {
@@ -867,7 +878,13 @@ func (t *stdioTransport) call(ctx context.Context, id uint64, _ string, payload 
 	}
 	for {
 		select {
-		case resp := <-t.replies:
+		case resp, open := <-t.replies:
+			if !open {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return nil, errors.New("the server exited before answering")
+			}
 			if resp.ID == nil || *resp.ID != id {
 				continue
 			}
