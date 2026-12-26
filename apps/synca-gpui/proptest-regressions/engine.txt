@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7b12e61649aed83aa08b3140f705f8ea9ab3c468dbf8ef66bb2d7cbae713e570 # shrinks to y = 1970, mo = 1, d = 27, h = 0, mi = 0, s = 0
+cc 2f9bf41ed2c30756adce658f2965b45abbfd69c6613689aebff27fc84840d981 # shrinks to flag = "--env", name = "A", secret = "s3cr3t", host = "a.test", path = ""
+cc 5ddf1ec6df6e0d8dec566b17fb738f4facaba6858f043e47f5bc0d6b60bc4451 # shrinks to n = -153722867280921003, at = 3
+cc 67d0286710aee37cc99ed1ff80bea966bad448402caa841643223b98e54dbd7b # shrinks to text = "Σ", json = ""

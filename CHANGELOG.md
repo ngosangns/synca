@@ -5,6 +5,14 @@
 - **Fixed:** your own skill lock (`~/.agents/.skill-lock.json`) keeps the login of a Git URL so that the skill can be updated, and other accounts on the computer could read it. It is now private; one written by an older version is closed the next time synca reads it.
 - **Fixed:** `mcp remove` deletes only what its plan showed. A server that another program changed in between is kept, and you are told to run it again.
 - **Fixed:** the hidden folder a killed `synca update` left in `~/Applications` is removed by a later update, after a day.
+- **Fixed:** a project's `skills-lock.json` got a content hash the skills CLI (`npx skills`) does not compute, so the two tools took each other's skills for modified, and `skills update` reinstalled skills that had not changed. synca now uses the algorithm of the lock file's version, and drops a commit the CLI had recorded once it installs other content.
+- **Fixed:** `mcp add` or `mcp import` over a server of the same name with another host, port or scheme kept the old headers, so a token could be sent to another server. Headers are now kept only for the same one.
+- **Fixed:** a debug log held the login of a Git URL written as `https://token@host/…`.
+- **Fixed:** when another program rewrote an agent's settings and only reordered the keys of a synced hook, the next `sync hooks` added a second copy: the hook ran twice, and `hooks remove` left one running. A hook you edited by hand is now reported as `modified_externally` instead of getting a second copy beside it.
+- **Fixed:** `--command 'srv --flag ""'` dropped the quoted empty argument.
+- **Fixed:** `synca update --force` killed while reinstalling the same version could leave no `synca` command.
+- **Window, fixed:** importing pasted MCP JSON changed an apostrophe in the command or an argument into other characters.
+- **Window, fixed:** importing pasted MCP JSON dropped numbers and booleans in `args`, `env` and `headers`.
 
 ## 0.10.0
 

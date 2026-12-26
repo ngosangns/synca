@@ -3150,7 +3150,8 @@ fn shell_quote(part: &str) -> String {
     {
         return part.to_string();
     }
-    format!("'{}'", part.replace('\'', "'\\''"))
+    // ParseCommandLine has no escapes: a quote goes between double quotes.
+    format!("'{}'", part.replace('\'', "'\"'\"'"))
 }
 
 /// Parses multiline `KEY=VALUE` lines for the install form. Blank lines and
@@ -3188,6 +3189,17 @@ struct McpImport {
     enabled: Option<bool>,
 }
 
+/// A JSON value as the CLI reads it from a config: numbers and booleans keep
+/// their text.
+fn scalar_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        serde_json::Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
 /// Parses pasted MCP JSON into form fields. A declared `remote` says nothing
 /// about http vs sse, so the URL decides: `/sse` is SSE, anything else http.
 /// A command without a URL is stdio.
@@ -3218,11 +3230,7 @@ fn parse_json_mcp(raw: &str) -> Result<McpImport, String> {
     });
     let command: Option<Vec<String>> = match root.get("command") {
         Some(serde_json::Value::Array(items)) => {
-            let parts: Vec<String> = items
-                .iter()
-                .filter_map(|item| item.as_str())
-                .map(str::to_string)
-                .collect();
+            let parts: Vec<String> = items.iter().filter_map(scalar_text).collect();
             (!parts.is_empty()).then_some(parts)
         }
         Some(serde_json::Value::String(text)) if !text.trim().is_empty() => {
@@ -3233,13 +3241,7 @@ fn parse_json_mcp(raw: &str) -> Result<McpImport, String> {
     let args: Vec<String> = root
         .get("args")
         .and_then(|value| value.as_array())
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str())
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|values| values.iter().filter_map(scalar_text).collect())
         .unwrap_or_default();
     let heuristic = |url: Option<&str>| match url {
         Some(url) if url.trim_end_matches('/').ends_with("/sse") => "sse",
@@ -3267,7 +3269,7 @@ fn parse_json_mcp(raw: &str) -> Result<McpImport, String> {
                     .map(|map| {
                         map.iter()
                             .filter_map(|(name, value)| {
-                                value.as_str().map(|value| format!("{name}={value}"))
+                                scalar_text(value).map(|value| format!("{name}={value}"))
                             })
                             .collect::<Vec<_>>()
                             .join("\n")
@@ -5676,12 +5678,40 @@ mod view_tests {
         );
     }
 
+    /// The Go CLI splits the line again. The same file is checked there
+    /// against `ParseCommandLine`.
     #[test]
     fn shell_quote_keeps_a_command_line_round_trip_safe() {
-        assert_eq!(shell_quote("npx"), "npx");
-        assert_eq!(shell_quote("@scope/pkg"), "@scope/pkg");
-        assert_eq!(shell_quote("my server.js"), "'my server.js'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        #[derive(serde::Deserialize)]
+        struct Case {
+            argv: Vec<String>,
+            line: String,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../go/internal/core/testdata/window_command_lines.json"
+        ))
+        .unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let quoted: Vec<String> = case.argv.iter().map(|part| shell_quote(part)).collect();
+            assert_eq!(quoted.join(" "), case.line);
+        }
+    }
+
+    #[test]
+    fn an_imported_server_keeps_numbers_and_booleans() {
+        let import = parse_json_mcp(
+            r#"{"mcpServers":{"db":{"command":"db-server","args":["--port",5432,true],
+                "env":{"PORT":8080,"DEBUG":false}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            import.command.as_deref(),
+            Some("db-server --port 5432 true")
+        );
+        let mut env: Vec<&str> = import.env.lines().collect();
+        env.sort_unstable();
+        assert_eq!(env, ["DEBUG=false", "PORT=8080"]);
     }
     #[test]
     fn frontmatter_becomes_metadata_rows_and_body() {

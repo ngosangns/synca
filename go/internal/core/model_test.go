@@ -22,6 +22,9 @@ var (
 	modelHomes  = []string{".synca/local/skills", ".agents/skills"}
 	modelAgents = []string{".claude/skills", ".grok/skills", ".cursor/skills"}
 	modelSkills = []string{"alpha", "beta"}
+	// modelScope is the scope of the layout being run: the user's home, or a
+	// project inside it. Both use the same relative skill folders.
+	modelScope = ScopeUser
 )
 
 type layoutGen struct {
@@ -89,6 +92,14 @@ func (g layoutGen) skills() {
 	}
 }
 
+// removeModelHome deletes a layout and, for a project, the home around it.
+func removeModelHome(base string) {
+	if modelScope == ScopeProject {
+		base = filepath.Dir(base)
+	}
+	_ = os.RemoveAll(base)
+}
+
 func newModelHome(t *rapid.T) (string, layoutGen) {
 	dir, err := os.MkdirTemp("", "synca-model-*")
 	if err != nil {
@@ -99,6 +110,13 @@ func newModelHome(t *rapid.T) (string, layoutGen) {
 		t.Fatal(err)
 	}
 	os.Setenv("HOME", home)
+	modelScope = rapid.SampledFrom([]Scope{ScopeUser, ScopeProject}).Draw(t, "scope")
+	if modelScope == ScopeProject {
+		home = filepath.Join(home, "project")
+		if err := os.MkdirAll(filepath.Join(home, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return home, layoutGen{t, home}
 }
 
@@ -181,15 +199,15 @@ func lineDiff(a, b string) string {
 }
 
 func modelSync(t *rapid.T, home string, policy ConflictPolicy) []string {
-	sp, err := PlanSyncSkills(ScopeUser, home, nil, "")
+	sp, err := PlanSyncSkills(modelScope, home, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mp, err := PlanSyncMcp(ScopeUser, home, nil, "")
+	mp, err := PlanSyncMcp(modelScope, home, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := ApplyPlan(MergePlans(sp, mp), home, ScopeUser, NewDecisions(policy))
+	log, err := ApplyPlan(MergePlans(sp, mp), home, modelScope, NewDecisions(policy))
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, strings.Join(log, "\n"))
 	}
@@ -201,7 +219,7 @@ func TestModelSkillSyncKeepsContentAndIsIdempotent(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.skills()
 		before, start := readable(home), snapshot(home)
 		log := modelSync(t, home, ConflictSkip)
@@ -224,8 +242,9 @@ func TestModelSkillSyncKeepsContentAndIsIdempotent(t *testing.T) {
 	})
 }
 
-// contents is every file body anywhere under home, backups included.
-func contents(home string) map[string]bool {
+// contents is every file body anywhere under HOME, backups included.
+func contents(string) map[string]bool {
+	home := os.Getenv("HOME")
 	out := map[string]bool{}
 	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() {
@@ -239,12 +258,12 @@ func contents(home string) map[string]bool {
 
 func unresolved(home string) []string {
 	var out []string
-	for _, s := range ScanSkills(ScopeUser, home) {
+	for _, s := range ScanSkills(modelScope, home) {
 		if s.Mismatch {
 			out = append(out, "skill "+s.Key)
 		}
 	}
-	for _, m := range ScanMcp(ScopeUser, home) {
+	for _, m := range ScanMcp(modelScope, home) {
 		if m.Mismatch {
 			out = append(out, "mcp "+m.Key)
 		}
@@ -257,7 +276,7 @@ func TestModelConflictPolicyConvergesAndBacksUp(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.skills()
 		policy := rapid.SampledFrom([]ConflictPolicy{ConflictKeepSource, ConflictKeepTarget}).Draw(t, "policy")
 		before, start := contents(home), snapshot(home)
@@ -279,17 +298,17 @@ func TestModelInstallAndRemoveKeepContent(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.skills()
 		src := filepath.Join(home, "incoming/alpha")
 		g.write(filepath.Join(src, "SKILL.md"), "---\nname: alpha\n---\nincoming\n")
 		before, start := contents(home), snapshot(home)
 		var log []string
 		if rapid.Bool().Draw(t, "install") {
-			_, log, _ = InstallSkill(ScopeUser, home, src, nil, false)
+			_, log, _ = InstallSkill(modelScope, home, src, nil, false)
 		} else {
 			name := rapid.SampledFrom(modelSkills).Draw(t, "name")
-			_, log, _ = RemoveSkill(ScopeUser, home, name, nil, false, false)
+			_, log, _ = RemoveSkill(modelScope, home, name, nil, false, false)
 		}
 		after := contents(home)
 		for body := range before {
@@ -307,14 +326,24 @@ func TestModelInstallAndRemoveKeepContent(t *testing.T) {
 
 // ---------- MCP ----------
 
-var modelMcpFiles = []string{".synca/local/mcp.json", ".agents/mcp.json", ".claude.json", ".cursor/mcp.json", ".config/opencode/opencode.json", ".grok/config.toml"}
+func modelMcpFiles(base string) []agentPath {
+	var out []agentPath
+	for _, p := range McpConfigPaths(modelScope, base) {
+		switch p.Agent {
+		case AgentAgents, AgentClaude, AgentCursor, AgentOpenCode, AgentGrok:
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 func (g layoutGen) mcp() {
-	for _, file := range modelMcpFiles {
+	for _, file := range modelMcpFiles(g.home) {
+		path, agent := file.Path, file.Agent
 		var servers []*McpNormalized
 		var names []string
 		for _, key := range []string{"one", "two"} {
-			if !rapid.Bool().Draw(g.t, file+" "+key) {
+			if !rapid.Bool().Draw(g.t, path+" "+key) {
 				continue
 			}
 			n := &McpNormalized{Transport: rapid.SampledFrom([]string{"stdio", "stdio", "http", "sse"}).Draw(g.t, "transport")}
@@ -340,14 +369,6 @@ func (g layoutGen) mcp() {
 			servers = append(servers, n)
 			names = append(names, rapid.SampledFrom([]string{key, strings.ToUpper(key)}).Draw(g.t, "name"))
 		}
-		path := filepath.Join(g.home, file)
-		agent := AgentClaude
-		switch {
-		case strings.HasSuffix(file, ".toml"):
-			agent = AgentGrok
-		case strings.Contains(file, "opencode"):
-			agent = AgentOpenCode
-		}
 		for i, n := range servers {
 			if err := putMcp(path, agent, names[i], n, false); err != nil {
 				g.t.Fatal(err)
@@ -363,16 +384,16 @@ func TestModelMcpSync(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.mcp()
 		policy := rapid.SampledFrom([]ConflictPolicy{ConflictSkip, ConflictKeepSource, ConflictKeepTarget}).Draw(t, "policy")
 		start := snapshot(home)
-		before := ScanMcp(ScopeUser, home)
+		before := ScanMcp(modelScope, home)
 		log := modelSync(t, home, policy)
 		if policy == ConflictSkip {
 			// Every server a file had is still there and means the same.
 			now := map[string]string{}
-			for _, m := range ScanMcp(ScopeUser, home) {
+			for _, m := range ScanMcp(modelScope, home) {
 				for _, p := range m.Presence {
 					now[p.Path+" "+m.Key] = p.Fingerprint
 				}
@@ -380,7 +401,7 @@ func TestModelMcpSync(t *testing.T) {
 			for _, m := range before {
 				for _, p := range m.Presence {
 					// The copy in the other home is removed once the owning home has it.
-					if p.Path == InstalledMcpPath(ScopeUser, "") && !m.Mismatch {
+					if p.Path == InstalledMcpPath(modelScope, home) && !m.Mismatch {
 						continue
 					}
 					if now[p.Path+" "+m.Key] != p.Fingerprint {

@@ -23,10 +23,10 @@ const STEPS = {
   race: { dir: "go", cmd: ["go", "test", "-count=1", "-race", "./..."], about: "the same under the race detector" },
   model: {
     dir: "go",
-    cmd: ["go", "test", "-count=1", "./internal/core", "-run", "TestModel", "-rapid.checks=1000", "-rapid.nofailfile"],
-    about: "model-based sync properties on random trees",
+    cmd: ["go", "test", "-count=1", "-timeout", "60m", "./internal/core", "-run", "TestModel|TestProp", "-rapid.checks={checks}", "-rapid.nofailfile"],
+    about: "model-based and property tests on random input",
   },
-  fuzz: { dir: ".", cmd: ["bash", "formal/run-fuzz.sh"], about: "every Go fuzz target" },
+  fuzz: { dir: ".", cmd: ["env", "FUZZTIME={fuzztime}", "bash", "formal/run-fuzz.sh"], about: "every Go fuzz target" },
   specs: { dir: ".", cmd: ["bash", "formal/run-specs.sh"], about: "TLA+ models (needs Java)" },
   uat: { dir: ".", cmd: ["python3", "-B", "uat/run.py", "--out", "{out}/uat"], about: "recorded CLI UAT" },
   upgrade: {
@@ -48,7 +48,7 @@ const STEPS = {
 
 const ROLES = {
   unit: ["vet", "unit", "race"],
-  formal: ["model", "specs", "fuzz"],
+  formal: ["model", "specs", "fuzz", "window-test"],
   uat: ["uat"],
   upgrade: ["upgrade"],
   window: ["window-test", "window-uat"],
@@ -94,7 +94,10 @@ const stamp = started.replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
 const outDir = resolve(out ?? join(results, `${stamp}-${role}`));
 if (!relative(root, outDir).startsWith("..")) usage(`results must stay outside the repository: ${outDir}`);
 
-const plan = ROLES[role].map((name) => ({ name, ...STEPS[name], cmd: STEPS[name].cmd.map((a) => a.replace("{out}", outDir)) }));
+// The formal run is quick unless FORMAL_DEEP=1; the release gate is always deep.
+const deep = process.env.FORMAL_DEEP === "1" || role === "gate";
+const fill = (a) => a.replace("{out}", outDir).replace("{checks}", deep ? "1000" : "100").replace("{fuzztime}", deep ? "30s" : "5s");
+const plan = ROLES[role].map((name) => ({ name, ...STEPS[name], cmd: STEPS[name].cmd.map(fill) }));
 if (dryRun) {
   for (const step of plan) console.log(`${step.name.padEnd(12)} (${step.dir}) ${step.cmd.join(" ")}  # ${step.about}`);
   console.log(`results would go to ${outDir}`);

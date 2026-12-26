@@ -39,7 +39,7 @@ tasks:
       - task: cli:test
 
   formal:
-    desc: Model-based tests, TLA+ models and fuzzing (needs Java; results outside the repo)
+    desc: Models, properties, fuzzing and window tests (quick; FORMAL_DEEP=1 for deep; needs Java)
     cmds:
       - node bots/run-bot.mjs --role formal
 

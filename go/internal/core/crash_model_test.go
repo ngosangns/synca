@@ -18,7 +18,7 @@ func TestModelKilledSyncLosesNothing(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.skills()
 		g.mcp()
 		policy := rapid.SampledFrom([]ConflictPolicy{ConflictSkip, ConflictKeepSource, ConflictKeepTarget}).Draw(t, "policy")
@@ -32,18 +32,18 @@ func TestModelKilledSyncLosesNothing(t *testing.T) {
 		}
 		run := func() {
 			if install {
-				_, _, _ = InstallSkill(ScopeUser, home, src, nil, false)
+				_, _, _ = InstallSkill(modelScope, home, src, nil, false)
 				return
 			}
-			sp, err := PlanSyncSkills(ScopeUser, home, nil, "")
+			sp, err := PlanSyncSkills(modelScope, home, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			mp, err := PlanSyncMcp(ScopeUser, home, nil, "")
+			mp, err := PlanSyncMcp(modelScope, home, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = ApplyPlan(MergePlans(sp, mp), home, ScopeUser, NewDecisions(policy))
+			_, _ = ApplyPlan(MergePlans(sp, mp), home, modelScope, NewDecisions(policy))
 		}
 		check := func(when string) {
 			left := contents(home)

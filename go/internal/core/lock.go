@@ -9,8 +9,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 )
 
 // Lock files record where a skill came from. synca reads and writes the two
@@ -123,6 +127,16 @@ func (lf *lockFile) version() int {
 	return globalLockVer
 }
 
+// projectLockVersion is the version of the lock file at path: the one it has,
+// else the one synca creates.
+func projectLockVersion(path string) int {
+	v := projectLockVer
+	if lf, err := readLock(path); err == nil {
+		_ = json.Unmarshal(lf.top["version"], &v)
+	}
+	return v
+}
+
 func (lf *lockFile) save() error {
 	skills, err := json.Marshal(lf.skills)
 	if err != nil {
@@ -211,6 +225,12 @@ func RecordOrigin(lockPath, key string, entry LockEntry) error {
 	set("skillPath", entry.SkillPath)
 	set("pluginName", entry.PluginName)
 	if project {
+		// A commit the skills CLI recorded names the old content.
+		var old string
+		_ = json.Unmarshal(fields["computedHash"], &old)
+		if old != entry.ComputedHash {
+			delete(fields, "commit")
+		}
 		set("computedHash", entry.ComputedHash)
 		delete(fields, "skillFolderHash")
 	} else {
@@ -244,15 +264,55 @@ func ForgetOrigin(lockPath, key string) (bool, error) {
 	return true, lf.save()
 }
 
-// ComputeFolderHash is the content hash the skills CLI keeps in a project lock:
-// SHA-256 over each file's slash path and bytes, files sorted by path, without
-// .git and node_modules.
-func ComputeFolderHash(dir string) (string, error) {
-	type file struct {
-		rel  string
-		data []byte
+// ComputeFolderHash is the content hash the skills CLI keeps in a project lock.
+// The lock's version picks the algorithm, so both tools agree about one file.
+func ComputeFolderHash(dir string, version int) (string, error) {
+	if version >= 2 {
+		return folderHashV2(dir)
 	}
-	var files []file
+	files, err := filesForV1(dir)
+	if err != nil {
+		return "", err
+	}
+	// Version 1 orders paths the way JavaScript's localeCompare does.
+	order := collate.New(language.Und)
+	sort.SliceStable(files, func(i, j int) bool { return order.CompareString(files[i].rel, files[j].rel) < 0 })
+	return hashV1(files), nil
+}
+
+// folderUnchanged reports whether dir still is what the lock recorded. synca up
+// to 0.10.0 ordered version 1 paths by bytes and wrote that into version 2
+// files too, so such an entry is not an update.
+func folderUnchanged(dir string, version int, recorded string) (bool, error) {
+	cur, err := ComputeFolderHash(dir, version)
+	if err != nil || cur == recorded {
+		return err == nil, err
+	}
+	files, err := filesForV1(dir)
+	if err != nil {
+		return false, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	return hashV1(files) == recorded, nil
+}
+
+type hashedFile struct {
+	rel  string
+	data []byte
+}
+
+func hashV1(files []hashedFile) string {
+	h := sha256.New()
+	for _, f := range files {
+		h.Write([]byte(f.rel))
+		h.Write(f.data)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// filesForV1 lists the regular files, without .git and node_modules.
+func filesForV1(dir string) ([]hashedFile, error) {
+	var files []hashedFile
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -271,16 +331,85 @@ func ComputeFolderHash(dir string) (string, error) {
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
-		files = append(files, file{filepath.ToSlash(rel), data})
+		files = append(files, hashedFile{filepath.ToSlash(rel), data})
 		return nil
 	})
+	return files, err
+}
+
+// folderHashV2 leaves out what an install does not copy, follows links that
+// stay in the skill, and reads CRLF text as LF.
+func folderHashV2(dir string) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
+		return "", err
+	}
+	var files []hashedFile
+	var walk func(path, prefix string, above []string) error
+	walk = func(path, prefix string, above []string) error {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(above, real) {
+			return nil
+		}
+		above = append(above, real)
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			name, full := e.Name(), filepath.Join(path, e.Name())
+			isDir := e.IsDir()
+			if name == "metadata.json" {
+				continue
+			}
+			if e.Type()&fs.ModeSymlink != 0 {
+				target, err := filepath.EvalSymlinks(full)
+				if err != nil {
+					continue
+				}
+				rel, err := filepath.Rel(root, target)
+				if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
+					slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), func(s string) bool { return strings.EqualFold(s, ".git") }) {
+					continue
+				}
+				st, err := os.Stat(target)
+				if err != nil {
+					return err
+				}
+				isDir = st.IsDir()
+			} else if !isDir && !e.Type().IsRegular() {
+				continue
+			}
+			if isDir {
+				if name == ".git" || name == "__pycache__" || name == "__pypackages__" {
+					continue
+				}
+				if err := walk(full, prefix+name+"/", above); err != nil {
+					return err
+				}
+				continue
+			}
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return err
+			}
+			if bytes.IndexByte(data, 0) < 0 {
+				data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+			}
+			files = append(files, hashedFile{prefix + name, data})
+		}
+		return nil
+	}
+	if err := walk(root, "", nil); err != nil {
 		return "", err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
 	h := sha256.New()
 	for _, f := range files {
-		h.Write([]byte(f.rel))
+		fmt.Fprintf(h, "%s\x00%d\x00", f.rel, len(f.data))
 		h.Write(f.data)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

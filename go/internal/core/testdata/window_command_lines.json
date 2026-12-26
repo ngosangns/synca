@@ -1,0 +1,91 @@
+[
+ {
+  "argv": [
+   "npx",
+   "-y",
+   "@scope/pkg@1.2.3"
+  ],
+  "line": "npx -y @scope/pkg@1.2.3"
+ },
+ {
+  "argv": [
+   "srv",
+   "my file.js"
+  ],
+  "line": "srv 'my file.js'"
+ },
+ {
+  "argv": [
+   "srv",
+   "it's"
+  ],
+  "line": "srv 'it'\"'\"'s'"
+ },
+ {
+  "argv": [
+   "srv",
+   "--name=O'Brien"
+  ],
+  "line": "srv '--name=O'\"'\"'Brien'"
+ },
+ {
+  "argv": [
+   "srv",
+   "'"
+  ],
+  "line": "srv ''\"'\"''"
+ },
+ {
+  "argv": [
+   "srv",
+   "say \"hi\""
+  ],
+  "line": "srv 'say \"hi\"'"
+ },
+ {
+  "argv": [
+   "srv",
+   "both ' and \""
+  ],
+  "line": "srv 'both '\"'\"' and \"'"
+ },
+ {
+  "argv": [
+   "srv",
+   ""
+  ],
+  "line": "srv ''"
+ },
+ {
+  "argv": [
+   "srv",
+   "a\nb\tc"
+  ],
+  "line": "srv 'a\nb\tc'"
+ },
+ {
+  "argv": [
+   "srv",
+   "C:\\dir\\x"
+  ],
+  "line": "srv 'C:\\dir\\x'"
+ },
+ {
+  "argv": [
+   "srv",
+   "$HOME",
+   "a;b",
+   "*",
+   "#x"
+  ],
+  "line": "srv '$HOME' 'a;b' '*' '#x'"
+ },
+ {
+  "argv": [
+   "/Applications/My App/bin/srv",
+   "--dir",
+   "/tmp/Đà Nẵng/it's here"
+  ],
+  "line": "'/Applications/My App/bin/srv' --dir '/tmp/Đà Nẵng/it'\"'\"'s here'"
+ }
+]

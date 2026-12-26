@@ -255,11 +255,11 @@ func runWith(
 	}
 	sameVersion := previousVersion != nil && *previousVersion == release.version
 	if err := ensureLinkUnchanged(env.layout.link, inode); err != nil {
-		undoRotation(partial, finalPath, previousFile, sameVersion)
+		undoRotation(finalPath, previousFile, sameVersion)
 		return fail(out, errOut, flags.json, report, err.Error())
 	}
 	if _, err := publishLink(env.layout, finalPath); err != nil {
-		undoRotation(partial, finalPath, previousFile, sameVersion)
+		undoRotation(finalPath, previousFile, sameVersion)
 		return fail(out, errOut, flags.json, report, err.Error())
 	}
 

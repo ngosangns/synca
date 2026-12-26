@@ -162,12 +162,12 @@ func PlanUpdateSkills(scope Scope, cwd string, names []string, agentsFilter []Ag
 			if e.FolderHash != "" && isTreeID(e.FolderHash) {
 				changed = repo.treeHash(folder) != e.FolderHash
 			} else {
-				cur, herr := ComputeFolderHash(dir)
+				same, herr := folderUnchanged(dir, projectLockVersion(LockPath(scope, cwd)), e.ComputedHash)
 				if herr != nil {
 					failures = append(failures, fmt.Errorf("hash %s: %w", k, herr))
 					continue
 				}
-				changed = cur != e.ComputedHash
+				changed = !same
 				if e.FolderHash != "" {
 					changed = true
 				}
@@ -401,8 +401,8 @@ func updateViaRegistry(scope Scope, cwd string, g *updateGroup, locks map[string
 		}
 		*cleanups = append(*cleanups, res.Cleanup)
 		if project {
-			cur, herr := ComputeFolderHash(res.Dir)
-			if herr == nil && cur == e.ComputedHash {
+			same, herr := folderUnchanged(res.Dir, projectLockVersion(LockPath(scope, cwd)), e.ComputedHash)
+			if herr == nil && same {
 				notes = append(notes, fmt.Sprintf("up to date: %s", k))
 				continue
 			}

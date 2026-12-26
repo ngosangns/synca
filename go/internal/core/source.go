@@ -232,13 +232,13 @@ func CloneRepo(url, ref string) (*Repo, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	start := time.Now()
-	logx.Debug("git clone", "url", url, "ref", ref)
+	logx.Debug("git clone", "url", withoutLogin(url), "ref", ref)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		logx.Debug("git clone failed", "url", url, "elapsed", time.Since(start).Round(time.Millisecond), "err", err, "output", strings.TrimSpace(string(out)))
+		logx.Debug("git clone failed", "url", withoutLogin(url), "elapsed", time.Since(start).Round(time.Millisecond), "err", err, "output", strings.ReplaceAll(strings.TrimSpace(string(out)), url, withoutLogin(url)))
 		cleanup()
 		return nil, err
 	}
-	logx.Debug("git clone done", "url", url, "elapsed", time.Since(start).Round(time.Millisecond))
+	logx.Debug("git clone done", "url", withoutLogin(url), "elapsed", time.Since(start).Round(time.Millisecond))
 	return &Repo{Root: dest, Cleanup: cleanup}, nil
 }
 
