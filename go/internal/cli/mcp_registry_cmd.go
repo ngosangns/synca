@@ -255,7 +255,7 @@ func registryVersionLabel(version string) string {
 // servers. The plan carries each server's own payload.
 func runMcpUpdate(f *flags, jsonOut bool) error {
 	version := f.str("version", "")
-	if version != "" && len(f.pos) > 1 {
+	if version != "" && len(f.pos) != 1 {
 		return failUsage(jsonOut, "--version needs a single server name", "see: synca mcp --help")
 	}
 	scope, err := scopeOf(f)
