@@ -769,6 +769,7 @@ func ParseCommandLine(s string) []string {
 	var out []string
 	var cur strings.Builder
 	var quote rune
+	quoted := false // a quoted empty string is still an argument
 	for _, ch := range s {
 		if quote != 0 {
 			if ch == quote {
@@ -777,17 +778,18 @@ func ParseCommandLine(s string) []string {
 				cur.WriteRune(ch)
 			}
 		} else if ch == '"' || ch == '\'' {
-			quote = ch
+			quote, quoted = ch, true
 		} else if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
-			if cur.Len() > 0 {
+			if cur.Len() > 0 || quoted {
 				out = append(out, cur.String())
 				cur.Reset()
+				quoted = false
 			}
 		} else {
 			cur.WriteRune(ch)
 		}
 	}
-	if cur.Len() > 0 {
+	if cur.Len() > 0 || quoted {
 		out = append(out, cur.String())
 	}
 	return out
@@ -797,7 +799,7 @@ func McpFromCLI(transport string, command, url *string, enabled *bool) (*McpNorm
 	var parts []string
 	if command != nil {
 		parts = ParseCommandLine(*command)
-		if len(parts) == 0 {
+		if len(parts) == 0 || parts[0] == "" {
 			return nil, fmt.Errorf("empty --command")
 		}
 	}
