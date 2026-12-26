@@ -125,6 +125,29 @@ func mcpEntryHashAt(path string, agent AgentKind, server string) (name, hash str
 	return name, ""
 }
 
+// dropStaleMcpRecord runs before synca writes an entry. A record that does not
+// match what is there is out of date: the person changed or removed what synca
+// wrote. It has to go before the write, because the write can give the entry
+// the recorded content again, and a run killed before noteMcpWrite would then
+// leave `provider clear` deleting what replaced the person's entry. In doubt
+// the entry is kept, so a record that cannot be dropped stops the write.
+func dropStaleMcpRecord(path, name, before string) error {
+	w, err := loadMcpWritten()
+	if err != nil {
+		// Without a readable record `provider clear` takes nothing.
+		logx.Warn("mcp record not read", "err", err)
+		return nil
+	}
+	if recorded := w.hash(path, name); recorded == "" || recorded == before {
+		return nil
+	}
+	w.set(path, name, "")
+	if err := w.save(); err != nil {
+		return fmt.Errorf("update %s: %w", mcpWrittenPath(), err)
+	}
+	return nil
+}
+
 // noteMcpWrite updates the record after synca wrote server into an agent config.
 // before is the hash of the entry that was there, "" for none. The config is
 // already written, so a failure here only means the entry is later kept.

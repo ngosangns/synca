@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed:** `provider clear` could delete a server that had replaced one of yours, when a command had been killed while writing it: an old record of what synca once wrote there matched again. synca now drops an out-of-date record before it writes, so in doubt the server is kept.
 - **Fixed:** resolving a skill conflict now links every agent under the skill's name in one run, also an agent that had it only under another folder name. A link left behind by a killed sync no longer keeps the other version alive, and of two store folders that claim one name the one named for the skill counts as the store's copy, so which version is kept no longer depends on the order folders are read in.
 - **Fixed:** adding or installing over an existing MCP server with a blank env value or header (`--env NAME=`, or a field left empty in the window) replaced the stored value with nothing. It is now kept, and the plan says so without showing it. A server that became another address or program still does not get the old values. To remove one on purpose use the new `--unset-env NAME` and `--unset-header NAME`.
 - **Changed:** a credential no longer follows a server that became another one. `mcp add`, `import` and `update` keep env and header values only for the same URL scheme, host and port, or for a command that runs the same package or program. What is dropped is named (never its value) in the plan, the result and the window, with how to set it again; the old files are in synca's backups.
