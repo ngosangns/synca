@@ -71,7 +71,8 @@ task install        # builds, copies to ~/.local/share/synca/bin/synca-<VERSION>
 | `task cli:install` | Build, install to `~/.local/share/synca/bin`, link `~/.local/bin/synca` |
 | `task test` / `task cli:test` | `go vet ./...` and `go test ./...` |
 | `task release:build` | Test and build `dist/synca-vX.Y.Z-darwin-arm64` plus `SHA256SUMS`. No publish |
-| `task release:publish` | Same, then `gh release create` or upload for the `VERSION` file. Asks first |
+| `task release:notes` | Print the notes of the version in `VERSION`, from `CHANGELOG.md`. No publish |
+| `task release:publish` | Release that version: tag `main`, let CI build the command into a draft, add `Synca.app`, publish. Asks first. Needs `ns-gpui` next to this repository, or `NS_GPUI` |
 | `task dev:install` | Build the window in `apps/synca-gpui` and install `Synca Dev.app` into `~/Applications` |
 | `task dev:install:all` | `task install`, then `task dev:install` |
 
