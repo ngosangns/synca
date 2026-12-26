@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed:** adding or installing over an existing MCP server with a blank env value or header (`--env NAME=`, or a field left empty in the window) replaced the stored value with nothing. It is now kept, and the plan says so without showing it. A server that became another address or program still does not get the old values. To remove one on purpose use the new `--unset-env NAME` and `--unset-header NAME`.
 - **Changed:** a credential no longer follows a server that became another one. `mcp add`, `import` and `update` keep env and header values only for the same URL scheme, host and port, or for a command that runs the same package or program. What is dropped is named (never its value) in the plan, the result and the window, with how to set it again; the old files are in synca's backups.
 - **Fixed:** two hooks with the same command (one script for two tools) are no longer mistaken for each other. A missing one was reported as hand-edited and not written back, or `keep-source` overwrote the other. The hook lock now records each entry's matcher.
 - **Fixed:** your own skill lock (`~/.agents/.skill-lock.json`) keeps the login of a Git URL so that the skill can be updated, and other accounts on the computer could read it. It is now private; one written by an older version is closed the next time synca reads it.

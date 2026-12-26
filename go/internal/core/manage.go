@@ -288,17 +288,6 @@ func planAddMcp(scope Scope, cwd, name string, norm *McpNormalized, agentsFilter
 		DryRun: true,
 		Notes:  []string{fmt.Sprintf("add mcp '%s' to hub + agents", key)},
 	}
-	// Notes are printed. The real values stay on norm and are written on apply.
-	if norm != nil {
-		for _, envKey := range norm.EnvKeys {
-			plan.Notes = append(plan.Notes, fmt.Sprintf("env %s=%s", envKey, SecretMask))
-		}
-		headerKeys := headerKeysOf(norm)
-		sort.Strings(headerKeys)
-		for _, name := range headerKeys {
-			plan.Notes = append(plan.Notes, fmt.Sprintf("header %s=%s", name, SecretMask))
-		}
-	}
 	plan.Actions = append(plan.Actions, ManageAction{
 		Kind: "upsert_mcp_hub", Hub: hub, Server: key,
 	})
@@ -314,6 +303,27 @@ func planAddMcp(scope Scope, cwd, name string, norm *McpNormalized, agentsFilter
 		})
 	}
 	if norm != nil {
+		// Notes are printed: names only. The values are written on apply.
+		kept := keepStoredValues(plan, norm, scope, cwd)
+		note := func(field string, names []string) {
+			for _, name := range names {
+				if wasKept(kept, field, name) {
+					plan.Notes = append(plan.Notes, fmt.Sprintf("%s %s: stored value kept", field, name))
+				} else {
+					plan.Notes = append(plan.Notes, fmt.Sprintf("%s %s=%s", field, name, SecretMask))
+				}
+			}
+		}
+		headerKeys := headerKeysOf(norm)
+		sort.Strings(headerKeys)
+		note("env", norm.EnvKeys)
+		note("header", headerKeys)
+		for _, name := range norm.UnsetEnv {
+			plan.Notes = append(plan.Notes, fmt.Sprintf("env %s: removed", name))
+		}
+		for _, name := range norm.UnsetHeaders {
+			plan.Notes = append(plan.Notes, fmt.Sprintf("header %s: removed", name))
+		}
 		noteDroppedCredentials(plan, norm, addAgain(scope))
 	}
 	return plan, nil

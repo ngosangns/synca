@@ -157,6 +157,20 @@ def mcp_lifecycle(s):
 
 
 @story
+def mcp_blank_keeps_the_stored_value(s):
+    remote = ["--transport", "http", "--url", "https://e.test/mcp"]
+    s.run("mcp", "add", "files", "--command", "/bin/echo", "--env", "TOKEN=" + CANARY, "--env", "OLD=1")
+    s.run("mcp", "add", "web", *remote, "--header", "Authorization=Bearer " + CANARY, "--header", "X-Old=1")
+    plan = s.run("mcp", "add", "files", "--command", "/bin/echo", "--env", "TOKEN=", "--dry-run").out
+    s.check("env TOKEN: stored value kept" in plan, "the plan says it is kept")
+    s.run("mcp", "add", "files", "--command", "/bin/echo", "--env", "TOKEN=", "--unset-env", "OLD")
+    s.run("mcp", "add", "web", *remote, "--header", "Authorization=", "--unset-header", "X-Old")
+    claude = s.read(AGENT_MCP["claude"])
+    s.check(claude.count(CANARY) == 2, "both secrets are still there")
+    s.check("OLD" not in claude and "X-Old" not in claude, "the unset ones are gone")
+
+
+@story
 def mcp_keeps_foreign_settings(s):
     s.write(".claude.json", '{"userID": 12345678901234567890, "mcpServers": {"mine": {"command": "a"}}}')
     s.write(".cursor/mcp.json", "{ broken")
