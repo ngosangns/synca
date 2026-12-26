@@ -50,10 +50,10 @@ func TestModelStalePlanKeepsSkillContent(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.skills()
 		policy := rapid.SampledFrom([]ConflictPolicy{ConflictSkip, ConflictKeepSource, ConflictKeepTarget}).Draw(t, "policy")
-		plan, err := PlanSyncSkills(ScopeUser, home, nil, "")
+		plan, err := PlanSyncSkills(modelScope, home, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func TestModelStalePlanKeepsSkillContent(t *testing.T) {
 		}
 		before, start := contents(home), snapshot(home)
 		// A stale action may fail; it must not destroy.
-		log, _ := ApplyPlan(plan, home, ScopeUser, NewDecisions(policy))
+		log, _ := ApplyPlan(plan, home, modelScope, NewDecisions(policy))
 		after := contents(home)
 		for body := range before {
 			if !after[body] {
@@ -73,8 +73,9 @@ func TestModelStalePlanKeepsSkillContent(t *testing.T) {
 }
 
 // definitions is every "server=fingerprint" in any config file under home,
-// backups included.
-func definitions(home string) map[string]bool {
+// backups included. It walks HOME, which holds both scopes and the backups.
+func definitions(string) map[string]bool {
+	home := os.Getenv("HOME")
 	out := map[string]bool{}
 	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
@@ -106,24 +107,17 @@ func TestModelStalePlanKeepsMcpDefinitions(t *testing.T) {
 	defer os.Setenv("HOME", old)
 	rapid.Check(t, func(t *rapid.T) {
 		home, g := newModelHome(t)
-		defer os.RemoveAll(home)
+		defer removeModelHome(home)
 		g.mcp()
 		policy := rapid.SampledFrom([]ConflictPolicy{ConflictSkip, ConflictKeepSource, ConflictKeepTarget}).Draw(t, "policy")
-		plan, err := PlanSyncMcp(ScopeUser, home, nil, "")
+		plan, err := PlanSyncMcp(modelScope, home, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := range rapid.IntRange(1, 3).Draw(t, "edits") {
-			file := rapid.SampledFrom(modelMcpFiles).Draw(t, "file")
+			file := rapid.SampledFrom(modelMcpFiles(home)).Draw(t, "file")
 			key := rapid.SampledFrom([]string{"one", "two", "three"}).Draw(t, "key")
-			path := filepath.Join(home, file)
-			agent := AgentClaude
-			switch {
-			case strings.HasSuffix(file, ".toml"):
-				agent = AgentGrok
-			case strings.Contains(file, "opencode"):
-				agent = AgentOpenCode
-			}
+			path, agent := file.Path, file.Agent
 			if rapid.IntRange(0, 3).Draw(t, "delete") == 0 {
 				_ = os.Remove(path)
 				continue
@@ -136,7 +130,7 @@ func TestModelStalePlanKeepsMcpDefinitions(t *testing.T) {
 			ownWrites.Clear()
 		}
 		before, start := definitions(home), snapshot(home)
-		log, _ := ApplyPlan(plan, home, ScopeUser, NewDecisions(policy))
+		log, _ := ApplyPlan(plan, home, modelScope, NewDecisions(policy))
 		after := definitions(home)
 		for def := range before {
 			if !after[def] {
