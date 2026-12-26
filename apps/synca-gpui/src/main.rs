@@ -4230,7 +4230,7 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
         ns_ui::DevCommand::new("close", "Close the Install dialog.", true),
         ns_ui::DevCommand::new(
             "preview",
-            "Press Preview on the Skill or MCP form of the open Install dialog. A dry run.",
+            "Press Preview on the Skill or MCP form, or Install on the selected registry result, of the open Install dialog. A dry run.",
             true,
         )
         .arg("source", "string", false, "Skill form only: what to type as the source first."),
@@ -4433,6 +4433,12 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
             "Text for the providers filter box (name or id). Empty clears it.",
         )
         .arg(
+            "toggle",
+            "string",
+            false,
+            "Flip the switch of this provider id. Saved, like a click.",
+        )
+        .arg(
             "reload",
             "boolean",
             false,
@@ -4446,14 +4452,14 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
         ),
         ns_ui::DevCommand::new(
             "updates",
-            "Open the plan route with a dry run: \"check\" (skills update --dry-run) or \"restore\" (skills restore --dry-run). Nothing is applied.",
+            "Open the plan route with a dry run: \"check\" (skills update --dry-run) or \"restore\" (skills restore --dry-run); \"self\" asks whether synca itself is up to date. Nothing is applied.",
             true,
         )
         .arg(
             "name",
             "string",
             false,
-            "\"check\" (default) or \"restore\".",
+            "\"check\" (default), \"restore\", or \"self\".",
         )
         .arg(
             "skill",
@@ -4544,7 +4550,10 @@ impl ns_ui::DevControl for SyncaWindow {
                         self.preview_install(cx);
                     }
                     Some(InstallTab::Mcp) => self.preview_mcp(cx),
-                    _ => return Err("no Skill or MCP form is open".into()),
+                    // The Install button of the result on screen.
+                    Some(InstallTab::Registry) => self.registry_install(cx),
+                    Some(InstallTab::McpRegistry) => self.mcp_registry_install(cx),
+                    None => return Err("the Install dialog is not open".into()),
                 }
                 Ok(serde_json::json!({ "previewed": true }))
             }
@@ -4902,6 +4911,9 @@ impl ns_ui::DevControl for SyncaWindow {
             }
             "providers" => {
                 self.panel = Panel::Settings;
+                if let Some(id) = request.get("toggle").and_then(|value| value.as_str()) {
+                    self.toggle_provider(id, cx);
+                }
                 if let Some(query) = request.get("query").and_then(|value| value.as_str()) {
                     self.set_field(Field::Providers, query, cx);
                 }
@@ -4937,7 +4949,13 @@ impl ns_ui::DevControl for SyncaWindow {
                             .unwrap_or_default();
                         self.plan_updates(names, cx);
                     }
-                    other => return Err(format!("unknown name \"{other}\"; use check or restore")),
+                    // Settings' "Check for updates" button.
+                    "self" => panes::check_for_updates(self, cx),
+                    other => {
+                        return Err(format!(
+                            "unknown name \"{other}\"; use check, restore, or self"
+                        ));
+                    }
                 }
                 Ok(serde_json::json!({ "dry_run": true }))
             }
@@ -5076,7 +5094,7 @@ mod dev_contract_tests {
             .find(|command| command.name == "providers")
             .expect("providers command");
         let args: Vec<&str> = command.args.iter().map(|arg| arg.name.as_str()).collect();
-        assert_eq!(args, ["query", "reload", "sort"]);
+        assert_eq!(args, ["query", "toggle", "reload", "sort"]);
         let properties = &spec.state_schema["properties"]["providers"]["properties"];
         for key in ["count", "managed", "present", "query", "sort"] {
             assert!(properties.get(key).is_some(), "{key}");

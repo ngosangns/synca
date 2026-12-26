@@ -345,6 +345,74 @@ def flows(window, box, fake):
     window.do("perf", label="uat", frames=30)  # last: it redraws over the state for a while
 
 
+def registry_flows(window, box, fake, preview, idle, activity):
+    """Install from both registries, a switched-off provider, and what they show when empty or broken."""
+    check = box.check
+
+    def text(rel):
+        return box.read(rel) if box.path(rel).exists() else ""
+
+    box.run("skills", "remove", "pdf", "--purge", "--yes")
+    box.run("mcp", "remove", "web", "--yes")
+    window.do("registry", view="search", query="pdf")
+    window.wait("search", lambda s: s["registry"]["status"] == "ready")
+    window.do("registry", select=0)
+    window.wait("the result", lambda s: s["registry"]["selected"] and settled(s))
+    preview("preview")
+    check(not box.path(".claude/skills/pdf").exists(), "a registry preview installed the skill")
+    window.do("apply")
+    idle("the registry install")
+    check(box.path(".claude/skills/pdf/SKILL.md").exists(), "Install from the registry did not install")
+
+    window.do("mcpreg", view="search", query="web")
+    window.wait("mcp search", lambda s: s["mcpRegistry"]["status"] == "ready")
+    window.do("mcpreg", select=0)
+    window.wait("server detail", lambda s: s["mcpRegistry"]["selected"] and settled(s))
+    time.sleep(0.5)
+    preview("preview")
+    check("mcp.example.test" not in text(".cursor/mcp.json"), "a preview added the server")
+    window.do("apply")
+    idle("the mcp registry install")
+    check("mcp.example.test" in text(".cursor/mcp.json"), "Install from the MCP registry did not add it")
+
+    # A provider that is switched off is left out of what the window writes.
+    window.do("providers", toggle="cursor")
+    window.do("panel", name="closed")
+    window.do("mcp", transport="stdio", name="not-for-cursor", command="/bin/echo", url="", env="", headers="")
+    preview("preview")
+    window.do("apply")
+    idle("the add with cursor off")
+    check("not-for-cursor" in text(".claude.json"), "claude did not get the server")
+    check("not-for-cursor" not in text(".cursor/mcp.json"), "a switched-off provider was written")
+    window.do("providers", toggle="cursor")
+    window.shot("provider-switched-on")
+    window.do("panel", name="closed")
+
+    window.do("mcpreg", view="search", query="nothing-has-this-name")
+    window.wait("no results", lambda s: s["mcpRegistry"]["status"] == "ready" and s["mcpRegistry"]["count"] == 0)
+    window.shot("mcp-registry-empty")
+    fake.broken.add("io.uat/web")
+    window.do("mcpreg", view="search", query="web")
+    window.wait("mcp search", lambda s: s["mcpRegistry"]["count"] == 1 and s["mcpRegistry"]["status"] == "ready")
+    window.do("mcpreg", select=0)
+    time.sleep(1.5)
+    window.shot("mcp-registry-detail-failed")
+    fake.broken.clear()
+    window.do("close")
+
+    # Offline for synca's own releases: the check fails and says so.
+    window.do("panel", name="settings")
+    before = len(activity())
+    window.do("updates", name="self")
+    deadline = time.time() + 30
+    while len(activity()) == before and time.time() < deadline:
+        time.sleep(0.2)
+    check("update --check" in activity()[-1]["command"], "Check for updates ran nothing")
+    idle("the update check")
+    window.shot("self-update-offline")
+    window.do("panel", name="closed")
+
+
 def apply_flows(window, box, fake):
     """What changes files: apply a plan, remove, sync all, and what goes wrong."""
     check = box.check
@@ -355,6 +423,9 @@ def apply_flows(window, box, fake):
 
     def activity():
         return "".join(f.read_text() for f in box.home.rglob("command-log.jsonl") if f.is_file())
+
+    def activity_log():
+        return [json.loads(line) for line in activity().splitlines()]
 
     def preview(command, **fields):
         window.do(command, **fields)
@@ -466,6 +537,7 @@ def apply_flows(window, box, fake):
     check(state["failures"] > before, "a plan made for another scope was not refused")
     window.do("scope", name="user")
     window.wait("user again", lambda s: s["scope"] == "user" and s["entries"] > 0 and settled(s))
+    registry_flows(window, box, fake, preview, idle, activity_log)
     short_window_with_failures(window, box)
     right_rows(window, box)
     secrets_stay_out_of_activity(window, box, activity)
