@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** your own skill lock (`~/.agents/.skill-lock.json`) keeps the login of a Git URL so that the skill can be updated, and other accounts on the computer could read it. It is now private; one written by an older version is closed the next time synca reads it.
+- **Fixed:** `mcp remove` deletes only what its plan showed. A server that another program changed in between is kept, and you are told to run it again.
+- **Fixed:** the hidden folder a killed `synca update` left in `~/Applications` is removed by a later update, after a day.
+
 ## 0.10.0
 
 - **Window:** new colours, the same as the other desktop apps, in dark and light.
