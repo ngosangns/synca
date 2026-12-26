@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex
 use crate::view::{empty, tip, tipped};
 use crate::*;
 
-fn check_for_updates(this: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) {
+pub(crate) fn check_for_updates(this: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) {
     this.run(
         vec!["update".into(), "--check".into(), "--json".into()],
         "ok",

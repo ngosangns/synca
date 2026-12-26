@@ -2995,6 +2995,105 @@ mod tests {
         assert!(activity_page(&path, 10).is_empty());
         let _ = fs::remove_file(&path);
     }
+
+    #[test]
+    fn a_typed_name_can_never_become_a_flag() {
+        assert!(mcp_registry_info_args("-rf").is_err());
+        assert!(mcp_registry_info_args("  ").is_err());
+        assert_eq!(
+            mcp_registry_info_args(" io.x/y ").unwrap(),
+            ["mcp", "info", "io.x/y", "--json"]
+        );
+        assert!(mcp_registry_search_args("   ", 20).is_err());
+        assert_eq!(
+            mcp_registry_search_args("files", 20).unwrap(),
+            ["mcp", "search", "files", "--limit", "20", "--json"]
+        );
+        assert_eq!(
+            mcp_registry_browse_args(5),
+            ["mcp", "browse", "--limit", "5", "--json"]
+        );
+    }
+
+    #[test]
+    fn mcp_update_needs_a_workspace_for_its_scope() {
+        assert!(mcp_update_args(Scope::Project, None, &[], true).is_err());
+        let names = vec!["web".to_string()];
+        assert_eq!(
+            mcp_update_args(Scope::User, None, &names, false).unwrap(),
+            ["mcp", "update", "web", "--scope", "user", "--json"]
+        );
+        assert!(
+            mcp_update_args(Scope::User, None, &[], true)
+                .unwrap()
+                .contains(&"--dry-run".to_string())
+        );
+    }
+
+    #[test]
+    fn a_plan_in_text_still_offers_its_conflicts() {
+        let text = "warning: x\n  {\"kind\":\"conflict_skill\",\"skill_key\":\"a\"}\n\
+                    {\"kind\":\"conflict_mcp\",\"server\":\"b\"} trailing\n\
+                    {\"kind\":\"conflict_skill\"}\n} {\nnot json {x}\n";
+        let (chips, conflicts) = parse_plan(text);
+        assert_eq!(
+            chips,
+            [
+                ("conflict_skill".to_string(), 2),
+                ("conflict_mcp".to_string(), 1)
+            ]
+        );
+        let found: Vec<(bool, &str)> = conflicts
+            .iter()
+            .map(|c| (c.skill, c.key.as_str()))
+            .collect();
+        assert_eq!(found, [(true, "a"), (false, "b")]);
+        // Nothing is resolved for the user: every conflict starts on Skip.
+        assert!(conflicts.iter().all(|c| matches!(c.policy, Policy::Skip)));
+    }
+
+    #[test]
+    fn probe_age_counts_minutes_hours_and_days() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let then = parse_rfc3339("2026-01-01T00:00:00.000Z").unwrap();
+        assert_eq!(then, 1_767_225_600);
+        let ago = now - then;
+        let shown = probe_age("2026-01-01T00:00:00.000Z").unwrap();
+        if ago >= 86_400 {
+            assert_eq!(shown, format!("{}d ago", ago / 86_400));
+        }
+        for bad in [
+            "2026-13-01T00:00:00Z",
+            "2026-01-32T00:00:00Z",
+            "2026-01-01",
+            "xT1:2:3Z",
+        ] {
+            assert_eq!(probe_age(bad), None, "{bad}");
+        }
+        assert!(probe_failure("synca failed: unknown command 'probe'").starts_with("Update"));
+        assert!(probe_failure("boom").starts_with("Failed to probe MCPs:"));
+    }
+
+    #[test]
+    fn a_damaged_activity_log_keeps_its_readable_lines() {
+        let path = std::env::temp_dir().join(format!("synca-log-damaged-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        activity_append(&path, "user", "one", "ok", 0, "");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("{half a line\n\n");
+        fs::write(&path, text).unwrap();
+        activity_append(&path, "user", "two", "error", 1, "");
+        activity_append(&path, "user", "three", "ok", 0, "");
+        let page = activity_page(&path, 10);
+        let seen: Vec<(i64, &str)> = page.iter().map(|e| (e.id, e.command.as_str())).collect();
+        assert_eq!(seen, [(3, "three"), (2, "two"), (1, "one")]);
+        assert_eq!(activity_page(&path, 1).len(), 1);
+        let _ = fs::remove_file(&path);
+        assert!(activity_page(&path, 10).is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -573,6 +573,31 @@ fn managed_keys(info: &ProviderInfo) -> Option<(usize, &'static str, &'static st
 /// enabled list. Only the six get a labelled Delete data button. The CLI
 /// cannot clear the others yet.
 #[allow(clippy::too_many_arguments)]
+impl SyncaWindow {
+    /// Flips one provider's switch and saves it. A provider synca manages is on
+    /// unless listed as disabled; any other is off unless listed as enabled.
+    pub(crate) fn toggle_provider(&mut self, id: &str, cx: &mut Context<Self>) {
+        let managed = engine::PROVIDERS.iter().any(|(known, _)| *known == id);
+        let list = if managed {
+            &mut self.disabled
+        } else {
+            &mut self.enabled
+        };
+        match list.iter().position(|item| item == id) {
+            Some(at) => {
+                list.remove(at);
+            }
+            None => list.push(id.to_string()),
+        }
+        if managed {
+            engine::save_disabled(&self.disabled);
+        } else {
+            engine::save_enabled(&self.enabled);
+        }
+        cx.notify();
+    }
+}
+
 fn provider_toggle_row(
     window: &SyncaWindow,
     index: usize,
@@ -604,23 +629,7 @@ fn provider_toggle_row(
     let toggle = Switch::new(toggle_id)
         .checked(enabled)
         .tooltip(if enabled { "Enabled" } else { "Disabled" })
-        .on_click(cx.listener(move |this, _: &bool, _, cx| {
-            if managed {
-                if this.disabled.iter().any(|item| item == &provider) {
-                    this.disabled.retain(|item| item != &provider);
-                } else {
-                    this.disabled.push(provider.clone());
-                }
-                engine::save_disabled(&this.disabled);
-            } else if this.enabled.iter().any(|item| item == &provider) {
-                this.enabled.retain(|item| item != &provider);
-                engine::save_enabled(&this.enabled);
-            } else {
-                this.enabled.push(provider.clone());
-                engine::save_enabled(&this.enabled);
-            }
-            cx.notify();
-        }));
+        .on_click(cx.listener(move |this, _: &bool, _, cx| this.toggle_provider(&provider, cx)));
     let clear = managed.then(|| {
         Button::new(SharedString::from(format!("clear-{index}")))
             .small()
