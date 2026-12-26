@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -73,6 +74,49 @@ type Result struct {
 // on resources or prompts is tolerated; only initialize and tools/list
 // decide OK.
 func Probe(ctx context.Context, spec Spec) Result {
+	res := probe(ctx, spec)
+	// A server can repeat what it was sent, and the result is printed and cached.
+	hide := hideSecrets(spec)
+	res.Err = hide(logx.Redact(res.Err))
+	res.Protocol, res.ServerName, res.ServerVersion = hide(res.Protocol), hide(res.ServerName), hide(res.ServerVersion)
+	return res
+}
+
+// hideSecrets returns a function that masks every header, env, URL password and
+// URL query value of spec. A value under six characters (a flag, a port) is
+// left alone: masking it would hide ordinary words.
+func hideSecrets(spec Spec) func(string) string {
+	var values []string
+	for _, v := range spec.Headers {
+		_, afterScheme, _ := strings.Cut(v, " ")
+		values = append(values, v, afterScheme)
+	}
+	for _, v := range spec.Env {
+		values = append(values, v)
+	}
+	if u, err := url.Parse(spec.URL); err == nil {
+		if password, ok := u.User.Password(); ok {
+			values = append(values, password, url.QueryEscape(password))
+		}
+		for _, vs := range u.Query() {
+			for _, v := range vs {
+				values = append(values, v, url.QueryEscape(v))
+			}
+		}
+	}
+	// Longest first, so a value inside another does not leave the rest of it.
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	return func(text string) string {
+		for _, v := range values {
+			if len(strings.TrimSpace(v)) >= 6 {
+				text = strings.ReplaceAll(text, v, logx.Mask)
+			}
+		}
+		return text
+	}
+}
+
+func probe(ctx context.Context, spec Spec) Result {
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -367,12 +411,18 @@ func probeHTTPClient() *http.Client {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
-			if req.URL.Host != via[0].URL.Host {
-				return errors.New("refusing a cross-host redirect")
+			if !sameServer(via[0].URL, req.URL) {
+				return errors.New("refusing a redirect to another server or to plain http")
 			}
 			return nil
 		},
 	}
+}
+
+// sameServer reports whether a request for from may go on to to, with the
+// configured headers: same host, and never from https down to http.
+func sameServer(from, to *url.URL) bool {
+	return to.Host == from.Host && (to.Scheme == from.Scheme || to.Scheme == "https")
 }
 
 func (t *httpTransport) applyHeaders(req *http.Request, protocolVersion, accept string) {
@@ -636,6 +686,11 @@ func newSSETransport(ctx context.Context, spec Spec) (*sseTransport, error) {
 	go t.read(resp.Body, endpoint)
 	select {
 	case ep := <-endpoint:
+		// The server names where to post, and posts carry the configured headers.
+		if got, err := url.Parse(ep); err != nil || !sameServer(u, got) {
+			t.close()
+			return nil, fmt.Errorf("%s named an SSE endpoint on another server", redactURL(spec.URL))
+		}
 		t.endpoint = ep
 	case <-time.After(10 * time.Second):
 		t.close()
@@ -860,12 +915,13 @@ func redactURLErr(err error) string {
 	return err.Error()
 }
 
-// redactURL hides userinfo before a URL lands in an error message.
+// redactURL hides userinfo and secret query values before a URL lands in an
+// error message.
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
+	if err == nil && u.User != nil {
+		u.User = url.User("••••••")
+		raw = u.String()
 	}
-	u.User = url.User("••••••")
-	return u.String()
+	return logx.Redact(raw)
 }

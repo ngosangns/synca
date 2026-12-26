@@ -163,6 +163,9 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 				}
 				entry.ComputedHash = hash
 				entry.FolderHash = ""
+				// The project's lock file is committed; Git asks its credential
+				// helper for the login instead.
+				entry.SourceURL = withoutLogin(entry.SourceURL)
 			}
 			plan.Actions = append(plan.Actions, ManageAction{
 				Kind: "record_origin", Path: lock, SkillKey: key, Source: entry.Source, Origin: &entry,
