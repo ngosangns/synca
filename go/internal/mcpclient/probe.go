@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -73,6 +74,49 @@ type Result struct {
 // on resources or prompts is tolerated; only initialize and tools/list
 // decide OK.
 func Probe(ctx context.Context, spec Spec) Result {
+	res := probe(ctx, spec)
+	// A server can repeat what it was sent, and the result is printed and cached.
+	hide := hideSecrets(spec)
+	res.Err = hide(logx.Redact(res.Err))
+	res.Protocol, res.ServerName, res.ServerVersion = hide(res.Protocol), hide(res.ServerName), hide(res.ServerVersion)
+	return res
+}
+
+// hideSecrets returns a function that masks every header, env, URL password and
+// URL query value of spec. A value under six characters (a flag, a port) is
+// left alone: masking it would hide ordinary words.
+func hideSecrets(spec Spec) func(string) string {
+	var values []string
+	for _, v := range spec.Headers {
+		_, afterScheme, _ := strings.Cut(v, " ")
+		values = append(values, v, afterScheme)
+	}
+	for _, v := range spec.Env {
+		values = append(values, v)
+	}
+	if u, err := url.Parse(spec.URL); err == nil {
+		if password, ok := u.User.Password(); ok {
+			values = append(values, password, url.QueryEscape(password))
+		}
+		for _, vs := range u.Query() {
+			for _, v := range vs {
+				values = append(values, v, url.QueryEscape(v))
+			}
+		}
+	}
+	// Longest first, so a value inside another does not leave the rest of it.
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	return func(text string) string {
+		for _, v := range values {
+			if len(strings.TrimSpace(v)) >= 6 {
+				text = strings.ReplaceAll(text, v, logx.Mask)
+			}
+		}
+		return text
+	}
+}
+
+func probe(ctx context.Context, spec Spec) Result {
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -417,7 +461,7 @@ func (t *httpTransport) call(ctx context.Context, id uint64, protocolVersion str
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s answered %d: %s", redactURL(t.url), resp.StatusCode, logx.Redact(strings.TrimSpace(string(body))))
+		return nil, fmt.Errorf("%s answered %d: %s", redactURL(t.url), resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return readRPCResponse(resp.Body, resp.Header.Get("Content-Type"), id)
 }

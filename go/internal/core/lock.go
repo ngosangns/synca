@@ -102,6 +102,8 @@ func ReadLock(scope Scope, cwd string) map[string]LockEntry {
 	for name, raw := range lf.skills {
 		var e LockEntry
 		if json.Unmarshal(raw, &e) == nil {
+			// Shown in lists and notes; older versions kept the login here.
+			e.Source = withoutLogin(e.Source)
 			out[NormalizeKey(name)] = e
 		}
 	}

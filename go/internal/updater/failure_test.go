@@ -249,3 +249,30 @@ func TestReleaseClientRedirectsAndToken(t *testing.T) {
 		}
 	}
 }
+
+// The number of a deleted file goes to the next new one on Linux, so a
+// replaced command can have the inode this update saw.
+func TestAReplacedFileWithTheSameInodeIsNoticed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "synca")
+	if err := os.WriteFile(path, []byte("ours"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := fileID(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written in place: same inode, other content.
+	if err := os.WriteFile(path, []byte("theirs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	after, err := fileID(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ino != before.ino {
+		t.Skip("the file system gave a new inode")
+	}
+	if ensureLinkUnchanged(path, before) == nil {
+		t.Fatal("the replaced file passed as unchanged")
+	}
+}

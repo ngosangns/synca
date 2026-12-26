@@ -5,7 +5,11 @@
 - **Fixed:** a command that rewrote one agent config many times (a sync with more than 20 MCP servers) could drop the file you had from the backups. synca now backs up what you wrote, not its own half-finished versions.
 - **Fixed:** a `sync hooks` killed after writing an agent's settings took its own hook for yours on the next run, so `hooks remove` left the command running.
 - **Fixed:** a downloaded skill could hold a symlink that looked like it stayed inside the skill folder and reached a file outside it. Such links are no longer copied.
-- **Fixed:** `mcp probe` errors no longer show secret values from the server URL or from the server's reply, and they are not stored in the probe cache.
+- **Fixed:** `mcp probe` never repeats a header, env, URL password or URL query value you configured, whatever words the server uses, in messages, `--json` or the cache.
+- **Fixed:** a repository, or a project's `skills-lock.json`, could name a skill folder outside the clone, and synca installed a folder of your own computer from it. Such a skill is now refused.
+- **Fixed:** a login in a Git or catalog URL (`https://user:token@host/…`) is no longer shown in messages and lists, and no longer written to a project's `skills-lock.json`. Git asks your credential helper instead.
+- **Fixed:** on macOS a skill installed from a Git URL without naming the skill was recorded without a version, so `skills update` always skipped it. Install it once more to repair the record.
+- **Fixed:** `synca update` could miss that the command was replaced by someone else while it was downloading.
 - **Fixed:** `mcp probe` no longer sends your headers to another server: a redirect from https to http is refused, as is an SSE endpoint on another host.
 
 ## 0.9.1

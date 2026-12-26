@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -70,9 +71,15 @@ func splitComponents(path string) []string {
 	return strings.Split(filepath.Clean(path), string(filepath.Separator))
 }
 
+// fileIdentity tells one file from another put in its place. The inode number is
+// not enough: Linux file systems give a new file the number just freed.
 type fileIdentity struct {
-	dev uint64
-	ino uint64
+	dev     uint64
+	ino     uint64
+	mode    os.FileMode
+	size    int64
+	modTime time.Time
+	target  string
 }
 
 func fileID(path string) (*fileIdentity, error) {
@@ -87,14 +94,21 @@ func fileID(path string) (*fileIdentity, error) {
 	if !ok {
 		return nil, fmt.Errorf("cannot stat %s: unsupported file info", path)
 	}
-	return &fileIdentity{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}, nil
+	id := &fileIdentity{dev: uint64(stat.Dev), ino: uint64(stat.Ino), mode: info.Mode(), size: info.Size(), modTime: info.ModTime()}
+	if info.Mode()&os.ModeSymlink != 0 {
+		if id.target, err = os.Readlink(path); err != nil {
+			return nil, err
+		}
+	}
+	return id, nil
 }
 
 func sameFileID(a, b *fileIdentity) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.dev == b.dev && a.ino == b.ino
+	return a.dev == b.dev && a.ino == b.ino && a.mode == b.mode && a.size == b.size &&
+		a.modTime.Equal(b.modTime) && a.target == b.target
 }
 
 func ensureLinkUnchanged(link string, expected *fileIdentity) error {
