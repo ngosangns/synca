@@ -4,9 +4,9 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use gpui::{
-    AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardItem, Context, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
@@ -424,8 +424,8 @@ fn agent_menu(menu: PopupMenu, path: &str) -> PopupMenu {
     menu.item(
         PopupMenuItem::new("Copy path")
             .icon(IconName::Copy)
-            .on_click(move |_, _, _| {
-                ns_ui::copy_text(&copy);
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
             }),
     )
     .item(

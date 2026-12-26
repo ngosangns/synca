@@ -1,8 +1,8 @@
 //! Settings, Activity, Update, the Install dialog's forms and the plan.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::assets::IconName;
@@ -381,25 +381,25 @@ fn skill_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::
                             .icon(IconName::Folder)
                             .label("Choose folder")
                             .on_click(cx.listener(|_this, _, _, cx| {
-                                cx.spawn(async move |this, cx| {
-                                    let picked = cx
-                                        .background_spawn(async {
-                                            ns_ui::choose_folder("Choose a skill folder")
-                                        })
-                                        .await;
-                                    this.update(cx, |this, cx| {
-                                        if let Some(path) = picked {
-                                            this.set_field(
-                                                Field::Source,
-                                                path.trim_end_matches('/'),
-                                                cx,
-                                            );
-                                        }
-                                    })
-                                    .ok();
-                                })
-                                .detach();
-                            })),
+                    let picked = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some("Choose Folder".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let Ok(Ok(Some(paths))) = picked.await else {
+                            return;
+                        };
+                        this.update(cx, |this, cx| {
+                            if let Some(path) = paths.first() {
+                                this.set_field(Field::Source, &path.display().to_string(), cx);
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                })),
                     )
                 }),
         )
