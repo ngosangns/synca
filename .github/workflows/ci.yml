@@ -25,9 +25,8 @@ jobs:
       - name: Vet
         working-directory: go
         run: go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
-      - name: Test
-        working-directory: go
-        run: go test ./...
+      - name: Test with a coverage floor
+        run: sh scripts/coverage.sh
       - name: Build (linux and the released darwin-arm64)
         working-directory: go
         run: go build ./... && GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/synca" ./cmd/synca

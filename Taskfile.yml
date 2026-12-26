@@ -38,6 +38,11 @@ tasks:
     cmds:
       - task: cli:test
 
+  coverage:
+    desc: Go tests with the coverage floor CI holds
+    cmds:
+      - sh scripts/coverage.sh
+
   formal:
     desc: Models, properties, fuzzing and window tests (quick; FORMAL_DEEP=1 for deep; needs Java)
     cmds:
