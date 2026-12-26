@@ -64,7 +64,8 @@ func TestModelKilledSyncLosesNothing(t *testing.T) {
 		check("after the kill")
 		run()
 		check("after the rerun")
-		// A link a killed run left redundant can need a second rerun to go.
+		// A second rerun is part of the bound: resolving a conflict leaves an
+		// exact copy in the other home for the next sync to drop, killed or not.
 		run()
 		once := snapshot(home)
 		run()

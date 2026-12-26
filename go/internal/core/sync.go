@@ -7,6 +7,7 @@ import (
 	"github.com/ngosangns/synca/go/internal/logx"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -121,7 +122,7 @@ func PlanSyncSkills(scope Scope, cwd string, agentsFilter []AgentKind, onlyKey s
 		remote := skillIsRemote(skill.Origin)
 		canonical := SkillOriginalDir(scope, cwd, remote)
 		foreign := SkillOriginalDir(scope, cwd, !remote)
-		source := pickPresence(skill.Presence, canonical)
+		source := pickPresence(skill.Presence, canonical, skill.Key)
 		if source == nil {
 			// Only dangling links exist: there is no content to copy. Copying from
 			// them would create an empty canonical skill.
@@ -250,20 +251,30 @@ func canonSame(a, b string) bool {
 }
 
 // pickPresence returns the copy to sync from. The store wins when it has
-// content. Otherwise the first live copy wins. Dangling links never qualify.
+// content, and in it the folder named for the skill: another folder there can
+// claim the same name, and which is read first must not decide. Otherwise the
+// first live copy wins. Dangling links never qualify.
 // Two presences can both be tagged agents (the store and the .agents mirror).
-func pickPresence(p []SkillPresence, canonical string) *SkillPresence {
-	var live *SkillPresence
+func pickPresence(p []SkillPresence, canonical, key string) *SkillPresence {
+	var stored, live *SkillPresence
 	for i := range p {
 		if p[i].ContentHash == HashDangling {
 			continue
 		}
 		if pathsEqual(filepath.Dir(p[i].Path), canonical) {
-			return &p[i]
+			if NormalizeKey(filepath.Base(p[i].Path)) == key {
+				return &p[i]
+			}
+			if stored == nil {
+				stored = &p[i]
+			}
 		}
 		if live == nil {
 			live = &p[i]
 		}
+	}
+	if stored != nil {
+		return stored
 	}
 	return live
 }
@@ -280,8 +291,8 @@ func pickMcpPresence(p []McpPresence, hub string) *McpPresence {
 	return nil
 }
 
-func preferSkill(p []SkillPresence, canonical string) *SkillPresence {
-	if chosen := pickPresence(p, canonical); chosen != nil {
+func preferSkill(p []SkillPresence, canonical, key string) *SkillPresence {
+	if chosen := pickPresence(p, canonical, key); chosen != nil {
 		return chosen
 	}
 	return &p[0]
@@ -431,7 +442,7 @@ func ApplyPlan(plan *SyncPlan, cwd string, scope Scope, decisions *ConflictDecis
 	ensureInstalledGitignored(scope, cwd)
 	skillSource := map[string]string{}
 	for _, s := range skills {
-		p := pickPresence(s.Presence, SkillOriginalDir(scope, cwd, skillIsRemote(s.Origin)))
+		p := pickPresence(s.Presence, SkillOriginalDir(scope, cwd, skillIsRemote(s.Origin)), s.Key)
 		if p == nil {
 			continue
 		}
@@ -569,7 +580,7 @@ func agentByName(name string) AgentKind {
 }
 
 func pickSkillWinner(entry *SkillEntry, policy ConflictPolicy, canonical string) *SkillPresence {
-	source := preferSkill(entry.Presence, canonical)
+	source := preferSkill(entry.Presence, canonical, entry.Key)
 	switch policy {
 	case ConflictKeepSource:
 		return source
@@ -640,15 +651,15 @@ func resolveSkillConflict(scope Scope, cwd string, entry *SkillEntry, policy Con
 				links = append(links, p.Path)
 			}
 		}
-		if len(links) == 0 {
-			link := filepath.Join(r.Path, entry.Key)
-			if err := ForceSymlink(link, canonSkill, r.Agent.String(), &log); err != nil {
-				return log, err
-			}
-			continue
-		}
 		for _, link := range links {
 			if err := replaceWithSymlink(link, canonSkill, r.Agent.String(), &log); err != nil {
+				return log, err
+			}
+		}
+		// An agent that holds it only under another folder name lacks this one
+		// too, and leaving it out would leave it for the next sync.
+		if own := filepath.Join(r.Path, entry.Key); !slices.Contains(links, own) {
+			if err := ForceSymlink(own, canonSkill, r.Agent.String(), &log); err != nil {
 				return log, err
 			}
 		}
