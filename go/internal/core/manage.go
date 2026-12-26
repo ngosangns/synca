@@ -33,6 +33,10 @@ type ManageAction struct {
 	Mcp *McpNormalized `json:"-"`
 	// McpOrigin is the lock entry a record_mcp_origin action writes.
 	McpOrigin *McpLockEntry `json:"-"`
+	// seen is what a removal found at Path when it was planned, and copies are
+	// the folders of which one must hold the same skill for it to go.
+	seen   string
+	copies []string
 }
 
 // MarshalJSON matches the serde enum field order per variant.
@@ -220,7 +224,7 @@ func PlanRemoveSkill(scope Scope, cwd, key string, agentsFilter []AgentKind, pur
 			if pathsEqual(parent, localHome) || pathsEqual(parent, installedHome) {
 				if purge {
 					plan.Actions = append(plan.Actions, ManageAction{
-						Kind: "purge_canonical_skill", Path: p.Path, SkillKey: key,
+						Kind: "purge_canonical_skill", Path: p.Path, SkillKey: key, seen: entryState(p.Path),
 					})
 				}
 				continue
@@ -235,13 +239,17 @@ func PlanRemoveSkill(scope Scope, cwd, key string, agentsFilter []AgentKind, pur
 			}
 			// Without --purge only links and exact copies of a home go: a folder
 			// with its own content may be the only one there is.
-			if !purge && !p.IsSymlink &&
-				!redundantDir(p.Path, filepath.Join(localHome, key)) && !redundantDir(p.Path, filepath.Join(installedHome, key)) {
+			var copies []string
+			if !purge && !p.IsSymlink {
+				copies = []string{filepath.Join(localHome, key), filepath.Join(installedHome, key)}
+			}
+			if copies != nil && !hasCopy(p.Path, copies) {
 				plan.Notes = append(plan.Notes, fmt.Sprintf("kept: %s has content of its own (--purge deletes it)", p.Path))
 				continue
 			}
 			plan.Actions = append(plan.Actions, ManageAction{
 				Kind: "unlink_skill", Path: p.Path, SkillKey: key, Agent: p.Agent,
+				seen: entryState(p.Path), copies: copies,
 			})
 		}
 	}
@@ -383,8 +391,8 @@ func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, err
 	var failures []error
 	failedSkills := map[string]bool{}
 	for _, a := range plan.Actions {
-		if a.SkillKey != "" && failedSkills[a.SkillKey] && (a.Kind == "symlink_skill" || a.Kind == "record_origin") {
-			log = append(log, fmt.Sprintf("skipped %s for skill %s: the copy failed", a.Kind, a.SkillKey))
+		if a.SkillKey != "" && failedSkills[a.SkillKey] && (a.Kind == "symlink_skill" || a.Kind == "record_origin" || a.Kind == "forget_origin") {
+			log = append(log, fmt.Sprintf("skipped %s for skill %s: an earlier step failed", a.Kind, a.SkillKey))
 			continue
 		}
 		lines, err := applyManageAction(a, mcpPayload)
@@ -394,7 +402,7 @@ func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, err
 			if subject == "" {
 				subject = a.Server
 			}
-			if a.Kind == "copy_skill" {
+			if a.Kind == "copy_skill" || a.Kind == "purge_canonical_skill" {
 				failedSkills[a.SkillKey] = true
 			}
 			failures = append(failures, fmt.Errorf("%s %s: %w", a.Kind, subject, err))
@@ -404,6 +412,27 @@ func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, err
 		return log, fmt.Errorf("%d of %d actions failed:\n%w", len(failures), len(plan.Actions), errors.Join(failures...))
 	}
 	return log, nil
+}
+
+// stillRemovable fails when what a removal deletes is no longer what was
+// planned: the plan is made before the write lock, and nothing is backed up.
+func stillRemovable(a ManageAction) error {
+	if entryState(a.Path) != a.seen {
+		return fmt.Errorf("kept %s: it changed after the plan was made, run again", a.Path)
+	}
+	if a.copies != nil && !hasCopy(a.Path, a.copies) {
+		return fmt.Errorf("kept %s: no other copy of it is left", a.Path)
+	}
+	return nil
+}
+
+func hasCopy(dir string, copies []string) bool {
+	for _, c := range copies {
+		if redundantDir(dir, c) {
+			return true
+		}
+	}
+	return false
 }
 
 func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, error) {
@@ -419,6 +448,9 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 		return log, err
 	case "unlink_skill":
 		if _, err := os.Lstat(a.Path); err == nil {
+			if err := stillRemovable(a); err != nil {
+				return log, err
+			}
 			if err := RemovePath(a.Path); err != nil {
 				return log, err
 			}
@@ -426,6 +458,9 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 		}
 	case "purge_canonical_skill":
 		if _, err := os.Lstat(a.Path); err == nil {
+			if err := stillRemovable(a); err != nil {
+				return log, err
+			}
 			if err := RemovePath(a.Path); err != nil {
 				return log, err
 			}
@@ -523,7 +558,7 @@ func removeMcpFromJSONHub(hub, server string) error {
 	if st, err := os.Stat(hub); err != nil || st.IsDir() {
 		return nil
 	}
-	root, err := readJSONObject(hub)
+	root, was, err := readJSONObject(hub)
 	if err != nil {
 		return err
 	}
@@ -531,7 +566,7 @@ func removeMcpFromJSONHub(hub, server string) error {
 	if !ok || !deleteNormalized(obj, server) {
 		return nil
 	}
-	return writeJSONPretty(hub, root)
+	return writeJSONPretty(hub, was, root)
 }
 
 func removeMcpFromAgent(path, agent, server string) error {
@@ -542,7 +577,7 @@ func removeMcpFromAgent(path, agent, server string) error {
 	case "grok":
 		return removeMcpFromGrokToml(path, server)
 	case "opencode":
-		root, err := readJSONObject(path)
+		root, was, err := readJSONObject(path)
 		if err != nil {
 			return err
 		}
@@ -550,9 +585,9 @@ func removeMcpFromAgent(path, agent, server string) error {
 		if !ok || !deleteNormalized(obj, server) {
 			return nil
 		}
-		return writeJSONPretty(path, root)
+		return writeJSONPretty(path, was, root)
 	default:
-		root, err := readJSONObject(path)
+		root, was, err := readJSONObject(path)
 		if err != nil {
 			return err
 		}
@@ -560,20 +595,17 @@ func removeMcpFromAgent(path, agent, server string) error {
 		if !ok || !deleteNormalized(obj, server) {
 			return nil
 		}
-		return writeJSONPretty(path, root)
+		return writeJSONPretty(path, was, root)
 	}
 }
 
 func removeMcpFromGrokToml(path, server string) error {
-	text, err := os.ReadFile(path)
+	was, err := readText(path)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(text)) == "" {
-		return nil
-	}
 	var root map[string]any
-	if _, err := toml.Decode(string(text), &root); err != nil {
+	if _, err := toml.Decode(string(was.data), &root); err != nil {
 		return err
 	}
 	servers, ok := root["mcp_servers"].(map[string]any)
@@ -584,7 +616,7 @@ func removeMcpFromGrokToml(path, server string) error {
 	if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 		return err
 	}
-	return writeConfigFile(path, []byte(sb.String()))
+	return writeConfigFile(path, was, []byte(sb.String()))
 }
 
 // ---------- convenience wrappers ----------
@@ -931,7 +963,7 @@ func clearAgentMcp(path string, agent AgentKind, dryRun, all bool) (log []string
 	if _, err := os.Lstat(path); err != nil {
 		return []string{"mcp: nothing at " + path}, false, nil
 	}
-	root, servers, err := readMcpTable(path, agent)
+	root, servers, was, err := readMcpTable(path, agent)
 	if err != nil {
 		return nil, false, err
 	}
@@ -977,9 +1009,9 @@ func clearAgentMcp(path string, agent AgentKind, dryRun, all bool) (log []string
 		if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 			return nil, kept, err
 		}
-		err = writeConfigFile(path, []byte(sb.String()))
+		err = writeConfigFile(path, was, []byte(sb.String()))
 	} else {
-		err = writeJSONPretty(path, root)
+		err = writeJSONPretty(path, was, root)
 	}
 	if err != nil {
 		return nil, kept, err

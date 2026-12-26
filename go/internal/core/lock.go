@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -63,20 +62,22 @@ func LockPath(scope Scope, cwd string) string {
 
 type lockFile struct {
 	path   string
+	was    fileText
 	top    map[string]json.RawMessage
 	skills map[string]json.RawMessage
 }
 
 func readLock(path string) (*lockFile, error) {
 	lf := &lockFile{path: path, top: map[string]json.RawMessage{}, skills: map[string]json.RawMessage{}}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return lf, nil
-	}
+	was, err := readText(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &lf.top); err != nil {
+	lf.was = was
+	if !was.exists {
+		return lf, nil
+	}
+	if err := json.Unmarshal(was.data, &lf.top); err != nil {
 		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
 	}
 	if raw, ok := lf.top["skills"]; ok {
@@ -144,7 +145,8 @@ func (lf *lockFile) save() error {
 	if lf.version() == projectLockVer {
 		pretty.WriteByte('\n')
 	}
-	return atomicWriteFile(lf.path, pretty.Bytes(), 0o644)
+	// The skills CLI writes this file too.
+	return atomicReplace(lf.path, pretty.Bytes(), 0o644, func() error { return lf.was.unchanged(lf.path) })
 }
 
 // findName returns the lock key whose normalized form is key.

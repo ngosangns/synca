@@ -11,6 +11,11 @@
 - **Fixed:** on macOS a skill installed from a Git URL without naming the skill was recorded without a version, so `skills update` always skipped it. Install it once more to repair the record.
 - **Fixed:** `synca update` could miss that the command was replaced by someone else while it was downloading.
 - **Fixed:** `mcp probe` no longer sends your headers to another server: a redirect from https to http is refused, as is an SSE endpoint on another host.
+- **Fixed:** a config, lock or hooks file that another program saves while synca is changing it is no longer overwritten. synca stops, keeps the other program's version and asks you to run the command again.
+- **Fixed:** `skills remove`, `mcp remove` and `hooks sync` act only on what their plan showed. If the skill, server or hook changed in between, it is kept and you are told to look at a new plan.
+- **Fixed:** a `skills remove --purge` that could not delete every copy forgot where the skill came from.
+- **Fixed:** killing `synca update` while it replaced `Synca.app` could leave you without the app. The two versions now change places in one step, and an app left aside by an earlier kill is put back.
+- **Fixed:** `synca update` downloads at most the size GitHub announces (and never over 1 GiB), so a bad server cannot fill the disk.
 
 ## 0.9.1
 

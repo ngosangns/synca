@@ -16,6 +16,36 @@ import (
 // A symlinked path (dotfile managers) is resolved and the real file replaced, so
 // the link survives. An existing file keeps its mode.
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	return atomicReplace(path, data, mode, func() error { return nil })
+}
+
+// fileText is a file as it was read, which a rewrite is computed from.
+type fileText struct {
+	data   []byte
+	exists bool
+}
+
+func readText(path string) (fileText, error) {
+	data, exists, err := readOptional(path)
+	return fileText{data, exists}, err
+}
+
+// unchanged fails when path no longer holds what was read. The write lock stops
+// other synca runs only: agents and editors save their configs at any time.
+func (f fileText) unchanged(path string) error {
+	now, err := readText(path)
+	if err != nil {
+		return err
+	}
+	if now.exists != f.exists || string(now.data) != string(f.data) {
+		return fmt.Errorf("%s changed while synca was updating it; nothing was written there, run again", path)
+	}
+	return nil
+}
+
+// atomicReplace is atomicWriteFile that calls check right before the rename and
+// writes nothing when it fails.
+func atomicReplace(path string, data []byte, mode os.FileMode, check func() error) error {
 	// Follow the chain by hand: a link whose target does not exist yet must
 	// stay a link, and EvalSymlinks cannot resolve it.
 	real := path
@@ -61,6 +91,10 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	step()
+	if err := check(); err != nil {
+		cleanup()
+		return err
+	}
 	if err := os.Rename(name, real); err != nil {
 		cleanup()
 		return err

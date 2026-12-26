@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -95,6 +96,23 @@ func sameTree(a, b string) bool {
 		}
 	}
 	return true
+}
+
+// entryState describes what is at path itself: where a link points, or every
+// entry of a folder. It is "" when that cannot be read.
+func entryState(path string) string {
+	if target, err := os.Readlink(path); err == nil {
+		return "link:" + target
+	}
+	manifest, err := treeManifest(path)
+	if err != nil {
+		return ""
+	}
+	data, err := json.Marshal(manifest) // map keys are sorted
+	if err != nil {
+		return ""
+	}
+	return "tree:" + bytesHash(data)
 }
 
 // sameFile reports whether two paths reach the same file or directory.

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"golang.org/x/mod/semver"
 )
@@ -39,6 +40,10 @@ var (
 	windowVerify = func(bundle string) error {
 		return exec.Command("/usr/bin/codesign", "--verify", "--strict", bundle).Run()
 	}
+	windowSwap = swapPaths
+	// windowMoved is called between the two renames of a volume that cannot
+	// swap. Tests stop the run there, the way a killed process would stop.
+	windowMoved = func() {}
 )
 
 type windowAsset struct {
@@ -96,7 +101,7 @@ func findWindowAsset(document, version string) (*windowAsset, error) {
 			continue
 		}
 		digest, ok := parseDigest(asset.Digest)
-		if asset.State != "uploaded" || asset.Size == 0 || !ok {
+		if asset.State != "uploaded" || asset.Size == 0 || asset.Size > maxAssetSize || !ok {
 			return nil, fmt.Errorf("asset %s is not a complete upload with a sha256 digest", name)
 		}
 		expected := fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", windowRepo, version, name)
@@ -119,9 +124,14 @@ func replaceWindow(ctx context.Context, transport ReleaseTransport, bundle strin
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			_ = os.RemoveAll(stage)
+		}
+	}()
 	archive := filepath.Join(stage, asset.name)
-	if err := transport.Download(ctx, asset.url, archive); err != nil {
+	if err := transport.Download(ctx, asset.url, archive, asset.size); err != nil {
 		return errors.New(fetchMessage(err, "app download failed"))
 	}
 	if err := verifyFile(archive, asset.size, asset.sha256); err != nil {
@@ -140,12 +150,23 @@ func replaceWindow(ctx context.Context, transport ReleaseTransport, bundle strin
 	if windowRunning(bundle) {
 		return running
 	}
-	old := filepath.Join(stage, "old.app")
+	// In one step where the volume can, so a killed run leaves the old app or
+	// the new one. The old app is then in the stage folder.
+	swapErr := windowSwap(fresh, bundle)
+	if swapErr == nil {
+		return nil
+	}
+	if !errors.Is(swapErr, errors.ErrUnsupported) && !errors.Is(swapErr, syscall.ENOTSUP) && !errors.Is(swapErr, syscall.EINVAL) {
+		return fmt.Errorf("cannot install %s: %v", bundle, swapErr)
+	}
+	old := filepath.Join(stage, windowAside)
 	if err := os.Rename(bundle, old); err != nil {
 		return fmt.Errorf("cannot move %s aside: %v", bundle, err)
 	}
+	windowMoved()
 	if err := os.Rename(fresh, bundle); err != nil {
 		if restore := os.Rename(old, bundle); restore != nil {
+			keepStage = true
 			return fmt.Errorf("cannot install %s: %v (the old app is in %s)", bundle, err, old)
 		}
 		return fmt.Errorf("cannot install %s: %v", bundle, err)
@@ -153,10 +174,31 @@ func replaceWindow(ctx context.Context, transport ReleaseTransport, bundle strin
 	return nil
 }
 
+// windowAside is the old app's name in the stage folder between two renames.
+const windowAside = "old.app"
+
+// recoverWindow puts back an app that an update killed between its two renames
+// left in the stage folder. Versions up to 0.9.1 always used two renames.
+func recoverWindow(bundle string) {
+	if _, err := os.Lstat(bundle); !os.IsNotExist(err) {
+		return
+	}
+	found, _ := filepath.Glob(filepath.Join(filepath.Dir(bundle), "."+windowName+"-update-*", windowAside))
+	for _, old := range found {
+		if _, ok := installedWindow(old); ok && os.Rename(old, bundle) == nil {
+			_ = os.RemoveAll(filepath.Dir(old))
+			return
+		}
+	}
+}
+
 // finishWindow ends a run whose command is at the latest release or about to be
 // told about it: it reports or updates the app and prints the result.
 func finishWindow(ctx context.Context, env updateEnv, flags updateFlags, transport ReleaseTransport, document string, r report, human string, out, errOut io.Writer) int {
 	bundle := windowPath(env.home)
+	if !flags.check {
+		recoverWindow(bundle)
+	}
 	installed, ok := installedWindow(bundle)
 	if !ok {
 		return succeed(out, errOut, flags.json, r, human+"\n"+windowHint)

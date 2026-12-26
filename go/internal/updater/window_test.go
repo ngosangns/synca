@@ -15,7 +15,7 @@ import (
 type windowFake struct{ body string }
 
 func (f windowFake) FetchLatest(context.Context) (string, error) { return "", nil }
-func (f windowFake) Download(_ context.Context, _ string, dest string) error {
+func (f windowFake) Download(_ context.Context, _ string, dest string, _ uint64) error {
 	return os.WriteFile(dest, []byte(f.body), 0o644)
 }
 

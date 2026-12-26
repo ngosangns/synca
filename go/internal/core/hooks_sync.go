@@ -33,6 +33,24 @@ type HooksPlan struct {
 	Untrusted int `json:"untrusted"`
 
 	edits []*hookFileEdit
+	// basis is hooksBasis when the plan was made.
+	basis string
+}
+
+// hooksBasis covers everything that decides which commands a plan writes: the
+// hub, the approvals, and the content of each hook's scripts.
+func hooksBasis(hub *HooksFile, trust *TrustStore) string {
+	type hook struct {
+		Hook  Hook
+		Hash  string
+		Trust TrustEntry
+	}
+	all := map[string]hook{}
+	for id, h := range hub.Hooks {
+		all[id] = hook{h, HookHash(id, h), trust.Trusted[trustKey(ScopeUser.String(), id)]}
+	}
+	data, _ := json.Marshal(all)
+	return bytesHash(data)
 }
 
 // hookFileEdit is a computed, not yet applied, change to one agent file.
@@ -80,7 +98,7 @@ func PlanSyncHooks(filter []AgentKind, policy ConflictPolicy) (*HooksPlan, error
 	if err != nil {
 		return nil, err
 	}
-	plan := &HooksPlan{Scope: ScopeUser.String(), Actions: []HookAction{}}
+	plan := &HooksPlan{Scope: ScopeUser.String(), Actions: []HookAction{}, basis: hooksBasis(hub, trust)}
 	ids := make([]string, 0, len(hub.Hooks))
 	for id := range hub.Hooks {
 		ids = append(ids, id)
@@ -515,6 +533,19 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 		return nil, err
 	}
 	defer unlock()
+	// The plan was made before the write lock. A hook whose approval was
+	// withdrawn since must not be written.
+	hub, err := LoadHooksFile()
+	if err != nil {
+		return nil, err
+	}
+	trust, err := LoadTrust()
+	if err != nil {
+		return nil, err
+	}
+	if hooksBasis(hub, trust) != plan.basis {
+		return nil, errors.New("the hooks or their approvals changed after the plan was made; nothing was written, run again")
+	}
 	lock, err := LoadHookLock()
 	if err != nil {
 		return nil, err
@@ -544,6 +575,11 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 		switch {
 		case e.deleteFile:
 			step()
+			if err := (fileText{cur, existed}).unchanged(e.path); err != nil {
+				firstErr = firstError(firstErr, err)
+				log = append(log, fmt.Sprintf("failed %s: %v", e.path, err))
+				continue
+			}
 			if err := os.Remove(e.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				firstErr = firstError(firstErr, err)
 				log = append(log, fmt.Sprintf("failed %s: %v", e.path, err))
@@ -557,7 +593,7 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 				log = append(log, fmt.Sprintf("failed %s: save the lock: %v", e.path, err))
 				continue
 			}
-			if err := atomicWriteFile(e.path, e.newData, 0o644); err != nil {
+			if err := atomicReplace(e.path, e.newData, 0o644, func() error { return (fileText{cur, existed}).unchanged(e.path) }); err != nil {
 				firstErr = firstError(firstErr, err)
 				log = append(log, fmt.Sprintf("failed %s: %v", e.path, err))
 				continue

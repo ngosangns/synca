@@ -45,8 +45,8 @@ type hookTransport struct {
 	download func(dest string) error
 }
 
-func (h hookTransport) FetchLatest(context.Context) (string, error)   { return h.latest, h.fetchErr }
-func (h hookTransport) Download(_ context.Context, _, d string) error { return h.download(d) }
+func (h hookTransport) FetchLatest(context.Context) (string, error)             { return h.latest, h.fetchErr }
+func (h hookTransport) Download(_ context.Context, _, d string, _ uint64) error { return h.download(d) }
 
 func write(body string) func(string) error {
 	return func(dest string) error { return os.WriteFile(dest, []byte(body), 0o644) }
@@ -225,7 +225,7 @@ func TestReleaseClientRedirectsAndToken(t *testing.T) {
 			return res, nil
 		})
 		dest := filepath.Join(t.TempDir(), "asset")
-		err := client.Download(context.Background(), "https://github.com/a", dest)
+		err := client.Download(context.Background(), "https://github.com/a", dest, 5)
 		if (err == nil) != allowed {
 			t.Errorf("%s: err %v", target, err)
 		}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/ngosangns/synca/go/internal/logx"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1170,31 +1169,29 @@ func NormalizedToJSON(norm *McpNormalized) map[string]any {
 // readJSONObject reads a JSON object file. A missing or empty file is an empty
 // object. Any other failure is returned, so a caller never overwrites a config
 // it could not parse.
-func readJSONObject(path string) (map[string]any, error) {
-	text, err := os.ReadFile(path)
+func readJSONObject(path string) (map[string]any, fileText, error) {
+	was, err := readText(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return map[string]any{}, nil
-		}
-		return nil, err
+		return nil, was, err
 	}
+	text := was.data
 	if strings.TrimSpace(string(text)) == "" {
-		return map[string]any{}, nil
+		return map[string]any{}, was, nil
 	}
 	// Numbers stay as written: float64 would round large integers on rewrite.
 	var root map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(text)))
 	dec.UseNumber()
 	if err := json.Unmarshal(text, new(any)); err != nil {
-		return nil, fmt.Errorf("%s is not valid JSON (comments are not supported); fix it or move it aside: %w", path, err)
+		return nil, was, fmt.Errorf("%s is not valid JSON (comments are not supported); fix it or move it aside: %w", path, err)
 	}
 	if err := dec.Decode(&root); err != nil {
-		return nil, fmt.Errorf("%s is not a JSON object; fix it or move it aside: %w", path, err)
+		return nil, was, fmt.Errorf("%s is not a JSON object; fix it or move it aside: %w", path, err)
 	}
 	if root == nil {
 		root = map[string]any{}
 	}
-	return root, nil
+	return root, was, nil
 }
 
 // objectMember returns root[key] as an object, creating it when absent. A
@@ -1213,7 +1210,7 @@ func objectMember(root map[string]any, key, path string) (map[string]any, error)
 	return m, nil
 }
 
-func writeJSONPretty(path string, v any) error {
+func writeJSONPretty(path string, was fileText, v any) error {
 	var buf strings.Builder
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -1221,7 +1218,7 @@ func writeJSONPretty(path string, v any) error {
 	if err := enc.Encode(v); err != nil {
 		return err
 	}
-	return writeConfigFile(path, []byte(strings.TrimSuffix(buf.String(), "\n")))
+	return writeConfigFile(path, was, []byte(strings.TrimSuffix(buf.String(), "\n")))
 }
 
 // ownWrites is what this process last wrote to each config. One run writes a
@@ -1231,19 +1228,23 @@ var ownWrites sync.Map // real path -> string
 
 // writeConfigFile replaces an agent or hub config: unchanged content is left
 // alone, content synca did not write itself is backed up, and a new file is
-// private because server definitions often carry credentials.
-func writeConfigFile(path string, data []byte) error {
-	if old, err := os.ReadFile(path); err == nil {
-		if string(old) == string(data) {
+// private because server definitions often carry credentials. was is the content
+// data was computed from; a file saved by another program since is left alone.
+func writeConfigFile(path string, was fileText, data []byte) error {
+	if err := was.unchanged(path); err != nil {
+		return err
+	}
+	if was.exists {
+		if string(was.data) == string(data) {
 			return nil
 		}
-		if last, ok := ownWrites.Load(physicalPath(path)); !ok || last != string(old) {
+		if last, ok := ownWrites.Load(physicalPath(path)); !ok || last != string(was.data) {
 			if _, err := backupHookFile(path); err != nil {
 				return fmt.Errorf("back up %s: %w", path, err)
 			}
 		}
 	}
-	if err := atomicWriteFile(path, data, 0o600); err != nil {
+	if err := atomicReplace(path, data, 0o600, func() error { return was.unchanged(path) }); err != nil {
 		return err
 	}
 	ownWrites.Store(physicalPath(path), string(data))
@@ -1251,7 +1252,7 @@ func writeConfigFile(path string, data []byte) error {
 }
 
 func writeMcpServersJSON(path, server string, norm *McpNormalized, merge bool) error {
-	root, err := readJSONObject(path)
+	root, was, err := readJSONObject(path)
 	if err != nil {
 		return err
 	}
@@ -1267,7 +1268,7 @@ func writeMcpServersJSON(path, server string, norm *McpNormalized, merge bool) e
 		mergeHeaders(obj, servers[name])
 	}
 	servers[name] = obj
-	return writeJSONPretty(path, root)
+	return writeJSONPretty(path, was, root)
 }
 
 func opencodeEntry(norm *McpNormalized) map[string]any {
@@ -1301,7 +1302,7 @@ func opencodeEntry(norm *McpNormalized) map[string]any {
 }
 
 func writeOpencode(path, server string, norm *McpNormalized, merge bool) error {
-	root, err := readJSONObject(path)
+	root, was, err := readJSONObject(path)
 	if err != nil {
 		return err
 	}
@@ -1339,20 +1340,18 @@ func writeOpencode(path, server string, norm *McpNormalized, merge bool) error {
 		mergeHeaders(obj, old)
 	}
 	mcp[name] = obj
-	return writeJSONPretty(path, root)
+	return writeJSONPretty(path, was, root)
 }
 
 func writeGrokToml(path, server string, norm *McpNormalized, merge bool) error {
 	root := map[string]any{}
-	if st, err := os.Stat(path); err == nil && !st.IsDir() {
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(string(text)) != "" {
-			if _, err := toml.Decode(string(text), &root); err != nil {
-				return fmt.Errorf("%s is not valid TOML; fix it or move it aside: %w", path, err)
-			}
+	was, err := readText(path)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(was.data)) != "" {
+		if _, err := toml.Decode(string(was.data), &root); err != nil {
+			return fmt.Errorf("%s is not valid TOML; fix it or move it aside: %w", path, err)
 		}
 	}
 	servers, err := objectMember(root, "mcp_servers", path)
@@ -1403,7 +1402,7 @@ func writeGrokToml(path, server string, norm *McpNormalized, merge bool) error {
 	if err := toml.NewEncoder(&sb).Encode(root); err != nil {
 		return err
 	}
-	return writeConfigFile(path, []byte(sb.String()))
+	return writeConfigFile(path, was, []byte(sb.String()))
 }
 
 func MergePlans(a, b *SyncPlan) *SyncPlan {

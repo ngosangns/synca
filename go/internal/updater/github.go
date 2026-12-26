@@ -32,7 +32,8 @@ var releaseRedirectHosts = []string{
 // ReleaseTransport fetches the latest release document and downloads an asset.
 type ReleaseTransport interface {
 	FetchLatest(ctx context.Context) (string, error)
-	Download(ctx context.Context, url, dest string) error
+	// Download writes url to dest and fails once it is larger than size.
+	Download(ctx context.Context, url, dest string, size uint64) error
 }
 
 // GitHubReleaseClient is the production ReleaseTransport.
@@ -71,7 +72,7 @@ func (c *GitHubReleaseClient) FetchLatest(ctx context.Context) (string, error) {
 	return c.requestText(requestCtx, c.latestURL)
 }
 
-func (c *GitHubReleaseClient) Download(ctx context.Context, rawURL, dest string) error {
+func (c *GitHubReleaseClient) Download(ctx context.Context, rawURL, dest string, size uint64) error {
 	requestCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
 	response, err := c.send(requestCtx, rawURL, assetAccept, false, "download failed")
@@ -88,9 +89,16 @@ func (c *GitHubReleaseClient) Download(ctx context.Context, rawURL, dest string)
 	if err != nil {
 		return &FetchError{Message: fmt.Sprintf("cannot create %s: %v", dest, err)}
 	}
-	if _, err := io.Copy(file, response.Body); err != nil {
+	// One byte more than expected is enough to know, and an endless answer must
+	// not fill the disk.
+	written, err := io.Copy(file, io.LimitReader(response.Body, int64(size)+1))
+	if err != nil {
 		_ = file.Close()
 		return &FetchError{Message: fmt.Sprintf("download failed: %v", err)}
+	}
+	if uint64(written) > size {
+		_ = file.Close()
+		return &FetchError{Message: fmt.Sprintf("download failed: it is larger than the %d bytes the release lists", size)}
 	}
 	if err := file.Close(); err != nil {
 		return &FetchError{Message: fmt.Sprintf("cannot write %s: %v", dest, err)}
