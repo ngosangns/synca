@@ -269,10 +269,19 @@ pub(crate) fn install_dialog(
         (InstallTab::McpRegistry, "MCP Registry"),
     ];
     let entity = cx.entity();
+    // The four full names need about 400 points.
+    let narrow = f32::from(frame.viewport_size().width) < 460.;
     let strip = TabBar::new("install-tabs")
         .segmented()
+        .when(narrow, |strip| strip.small())
         .selected_index(TABS.iter().position(|(item, _)| *item == tab).unwrap_or(0))
-        .children(TABS.map(|(_, label)| Tab::new().label(label)))
+        .children(TABS.map(|(tab, label)| {
+            Tab::new().label(if narrow && tab == InstallTab::Mcp {
+                "MCP"
+            } else {
+                label
+            })
+        }))
         .on_click(move |index: &usize, _, cx| {
             let tab = TABS[*index].0;
             entity.update(cx, |this, cx| this.pick_install_tab(tab, cx));
@@ -286,7 +295,7 @@ pub(crate) fn install_dialog(
     v_flex()
         .w_full()
         .gap_3()
-        .children(window.failure_strip(cx))
+        .children(window.failure_strip(frame, cx))
         .child(
             div()
                 .text_sm()
@@ -479,14 +488,18 @@ fn mcp_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Di
 }
 
 /// The dry-run plan: what would change, the conflicts to decide, and Apply.
-pub(crate) fn plan_body(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+pub(crate) fn plan_body(
+    window: &mut SyncaWindow,
+    frame: &Window,
+    cx: &mut Context<SyncaWindow>,
+) -> gpui::Div {
     if let Some(output) = window.plan.as_ref().map(|plan| plan.output.as_str())
         && window.plan_clean.is_none()
     {
         let clean = ns_ui::strip_ansi(output);
         window.plan_clean = Some(SharedString::from(clean));
     }
-    let failures = window.failure_strip(cx);
+    let failures = window.failure_strip(frame, cx);
     let Some(plan) = window.plan.as_ref() else {
         return v_flex().child(empty(
             IconName::ListChecks,

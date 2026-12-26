@@ -11,6 +11,12 @@
 - **Fixed:** on macOS a skill installed from a Git URL without naming the skill was recorded without a version, so `skills update` always skipped it. Install it once more to repair the record.
 - **Fixed:** `synca update` could miss that the command was replaced by someone else while it was downloading.
 - **Fixed:** `mcp probe` no longer sends your headers to another server: a redirect from https to http is refused, as is an SSE endpoint on another host.
+- **Window:** new colours, the same as the other desktop apps, in dark and light.
+- **Window, fixed:** after switching between User and a workspace, a slow list could show the other scope's entries, and Remove would act on the scope you did not see. A list or plan now belongs to one scope and is dropped when you leave it.
+- **Window, fixed:** when the list changed under a selection, the selection stayed on the row number and moved to other skills. It now follows the skills you picked, and removing several lists their names first.
+- **Window, fixed:** Activity kept env values, headers and logins of `mcp add` in plain text. They are masked and the log file is private. Lines written by older versions stay until you clear Activity.
+- **Window, fixed:** the MCP server form also sent what you had typed for another transport, so a command server could be refused because of headers you no longer saw.
+- **Window, fixed:** in a short window failures no longer push the list down to one row, and in a narrow one the Install tabs and the provider filter are no longer cut off.
 
 ## 0.9.1
 

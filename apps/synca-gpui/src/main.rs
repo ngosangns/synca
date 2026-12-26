@@ -269,7 +269,17 @@ struct ServerSpec {
     header_keys: Vec<String>,
 }
 
+/// What a list or a plan was made for: the scope, its workspace, and the
+/// providers switched off. A command built for one place must not run in another.
+#[derive(Clone, PartialEq)]
+struct Place {
+    scope: Scope,
+    dir: Option<String>,
+    disabled: Vec<String>,
+}
+
 struct PlanView {
+    place: Place,
     title: String,
     output: String,
     /// The plan's `notes` lines, such as `up to date: x`.
@@ -278,6 +288,9 @@ struct PlanView {
     chips: Vec<(String, usize)>,
     apply: Apply,
 }
+
+const PLAN_MOVED: &str =
+    "The scope or the enabled providers changed after this plan was asked for. Preview it again.";
 
 /// Quiet period after a keystroke before the sidebar refilters.
 const QUERY_DEBOUNCE_MS: u64 = 130;
@@ -784,6 +797,8 @@ struct SyncaWindow {
     pending: Option<Pending>,
     /// A plan is being applied; Apply is off until it ends.
     applying: bool,
+    /// Counts list loads. Only the newest may fill the list.
+    load_job: u64,
     /// Light appearance instead of dark; saved in defaults.
     light: bool,
     version: String,
@@ -841,7 +856,7 @@ impl SyncaWindow {
         let query_input = line("Search skills and MCP", window, cx);
         let registry_input = line("Search skills.sh, or type owner/repo", window, cx);
         let mcp_registry_input = line("Search the Official MCP Registry", window, cx);
-        let providers_input = line("Filter providers by name or id", window, cx);
+        let providers_input = line("Filter providers", window, cx);
 
         let mut _field_subs = Vec::new();
         for (field, input) in [
@@ -978,6 +993,7 @@ impl SyncaWindow {
             light: engine::read_flag("synca.light"),
             pending: None,
             applying: false,
+            load_job: 0,
             version: String::new(),
             update_text: String::new(),
             update_url: String::new(),
@@ -1030,6 +1046,40 @@ impl SyncaWindow {
 
     fn dir(&self) -> Option<&str> {
         self.active_project.as_deref()
+    }
+
+    fn place(&self) -> Place {
+        let mut disabled = self.disabled.clone();
+        disabled.sort();
+        Place {
+            scope: self.scope,
+            // The user scope ignores the workspace.
+            dir: self
+                .dir()
+                .filter(|_| self.scope == Scope::Project)
+                .map(str::to_string),
+            disabled,
+        }
+    }
+
+    /// Shows another scope or workspace. The rows, the selection and the plan
+    /// on screen belong to the old one, and their commands name only a key.
+    fn show_place(&mut self, scope: Scope, project: Option<String>, cx: &mut Context<Self>) {
+        let before = self.place();
+        self.scope = scope;
+        self.active_project = project;
+        if self.place() != before {
+            self.entries.clear();
+            self.entries_gen = self.entries_gen.wrapping_add(1);
+            self.selected = None;
+            self.bulk.clear();
+            self.anchor = None;
+            self.plan = None;
+            self.route = Route::List;
+            self.reset_file();
+            self.refresh_inventory();
+        }
+        self.reload(cx);
     }
 
     fn scope_name(&self) -> &'static str {
@@ -1206,13 +1256,15 @@ impl SyncaWindow {
     /// Takes a workspace off the list. The folder itself is left alone.
     fn drop_project(&mut self, path: &str, cx: &mut Context<Self>) {
         self.projects.retain(|item| item != path);
-        if self.active_project.as_deref() == Some(path) {
-            self.active_project = self.projects.first().cloned();
+        let mut active = self.active_project.clone();
+        if active.as_deref() == Some(path) {
+            active = self.projects.first().cloned();
         }
-        engine::save_projects(&self.projects, self.active_project.as_deref());
+        engine::save_projects(&self.projects, active.as_deref());
         if self.scope == Scope::Project {
-            self.reload(cx);
+            self.show_place(self.scope, active, cx);
         } else {
+            self.active_project = active;
             cx.notify();
         }
     }
@@ -1254,6 +1306,8 @@ impl SyncaWindow {
     fn reload(&mut self, cx: &mut Context<Self>) {
         // The provider folders depend on the scope and the workspace.
         self.providers_invalidate(cx);
+        self.load_job += 1;
+        let job = self.load_job;
         if self.scope == Scope::Project && self.dir().is_none() {
             self.entries.clear();
             self.entries_gen = self.entries_gen.wrapping_add(1);
@@ -1275,6 +1329,11 @@ impl SyncaWindow {
                 .await;
             errors.dedup();
             this.update(cx, |this, cx| {
+                // A slow load of the scope that was left must not show its
+                // entries here: Remove would act on this scope.
+                if this.load_job != job {
+                    return;
+                }
                 let skills = entries
                     .iter()
                     .filter(|entry| entry.kind == Kind::Skill)
@@ -1288,14 +1347,9 @@ impl SyncaWindow {
                 if !errors.is_empty() {
                     this.fail(errors.join("\n"), cx);
                 }
-                this.entries = entries;
+                let before = std::mem::replace(&mut this.entries, entries);
                 this.entries_gen = this.entries_gen.wrapping_add(1);
-                if this
-                    .selected
-                    .is_some_and(|index| index >= this.entries.len())
-                {
-                    this.selected = None;
-                }
+                follow_selection(this, &before);
                 self_keep_selection(this);
                 this.busy = false;
                 this.refresh_inventory();
@@ -1625,9 +1679,9 @@ impl SyncaWindow {
         }
         self.busy = true;
         cx.notify();
-        let asked = (self.scope, self.dir().map(str::to_string));
+        let asked = self.place();
         let scope = self.scope_name().to_string();
-        let display = format!("synca {}", args.join(" "));
+        let display = engine::shown_command(&args);
         let path = engine::activity_path();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1665,17 +1719,12 @@ impl SyncaWindow {
                             };
                             this.fail(message, cx);
                         }
-                        let moved = asked.0 != this.scope || asked.1.as_deref() != this.dir();
-                        if (ok || partial) && moved {
-                            // Apply runs in the scope now on screen, which is
-                            // not the one this plan describes.
-                            this.fail(
-                                "The scope changed while the plan was being made. Preview it again.",
-                                cx,
-                            );
+                        if (ok || partial) && asked != this.place() {
+                            this.fail(PLAN_MOVED, cx);
                         } else if ok || partial {
                             let (chips, conflicts) = engine::parse_plan(&text);
                             this.plan = Some(PlanView {
+                                place: asked,
                                 title,
                                 notes: engine::plan_notes(&text),
                                 output: text,
@@ -1963,9 +2012,18 @@ impl SyncaWindow {
         let Some(plan) = self.plan.clone() else {
             return;
         };
-        let scope = self.scope;
-        let dir = self.dir().map(str::to_string);
-        let disabled = self.disabled.clone();
+        // Apply must do what the plan on screen says.
+        if plan.place != self.place() {
+            self.plan = None;
+            self.route = Route::List;
+            self.fail(PLAN_MOVED, cx);
+            return;
+        }
+        let Place {
+            scope,
+            dir,
+            disabled,
+        } = plan.place.clone();
         self.applying = true;
         self.busy = true;
         cx.notify();
@@ -2121,7 +2179,7 @@ impl SyncaWindow {
                     let mut ok = 0;
                     let mut failure = None;
                     for args in commands {
-                        let display = format!("synca {}", args.join(" "));
+                        let display = engine::shown_command(&args);
                         let result = ns_ui::run_tool("synca", &args);
                         let status = if result.ok { "ok" } else { "error" };
                         engine::activity_append(
@@ -2197,11 +2255,11 @@ impl SyncaWindow {
         if !self.projects.iter().any(|item| item == &path) {
             self.projects.push(path.clone());
         }
-        self.active_project = Some(path);
-        engine::save_projects(&self.projects, self.active_project.as_deref());
+        engine::save_projects(&self.projects, Some(&path));
         if self.scope == Scope::Project {
-            self.reload(cx);
+            self.show_place(self.scope, Some(path), cx);
         } else {
+            self.active_project = Some(path);
             cx.notify();
         }
     }
@@ -2401,6 +2459,11 @@ impl SyncaWindow {
                 "Deletes the hub entry and the server from every agent config in this scope. This cannot be undone."
             }
         };
+        let message = if count == 1 {
+            message.to_string()
+        } else {
+            format!("{}\n{message}", keys.join(", "))
+        };
         let confirm = if count == 1 {
             "Remove".to_string()
         } else {
@@ -2408,7 +2471,7 @@ impl SyncaWindow {
         };
         self.ask_for(
             &title,
-            message,
+            &message,
             &confirm,
             Pending::Remove { keys, kind },
             cx,
@@ -2440,6 +2503,41 @@ impl SyncaWindow {
             cx,
         );
     }
+}
+
+/// Moves the selection to where its entries are after a load. It is kept as row
+/// numbers, and an entry added or removed elsewhere shifts them: Remove would
+/// then delete rows nobody picked.
+fn follow_selection(window: &mut SyncaWindow, before: &[Entry]) {
+    let at = |index: usize| moved_row(before, &window.entries, index);
+    let bulk = window
+        .bulk
+        .iter()
+        .filter_map(|index| at(*index))
+        .collect::<BTreeSet<_>>();
+    let anchor = window.anchor.and_then(at);
+    let selected = window.selected.and_then(at);
+    window.bulk = bulk;
+    window.anchor = anchor;
+    if selected.is_none() && window.selected.is_some() {
+        window.reset_file();
+    }
+    // The selected entry is gone: another picked row, else its neighbour.
+    window.selected = selected.or_else(|| {
+        window.bulk.first().copied().or_else(|| {
+            window
+                .selected
+                .filter(|_| !window.entries.is_empty())
+                .map(|index| index.min(window.entries.len() - 1))
+        })
+    });
+}
+
+fn moved_row(before: &[Entry], after: &[Entry], index: usize) -> Option<usize> {
+    let old = before.get(index)?;
+    after
+        .iter()
+        .position(|entry| entry.kind == old.kind && entry.key == old.key)
 }
 
 fn self_keep_selection(window: &mut SyncaWindow) {
@@ -2502,6 +2600,7 @@ impl PlanView {
 impl Clone for PlanView {
     fn clone(&self) -> Self {
         Self {
+            place: self.place.clone(),
             title: self.title.clone(),
             output: self.output.clone(),
             notes: self.notes.clone(),
@@ -2534,7 +2633,7 @@ fn apply_now(
         engine::activity_append(
             log_path,
             scope_name,
-            &format!("synca {}", args.join(" ")),
+            &engine::shown_command(&args),
             if result.ok { "ok" } else { "error" },
             result.code,
             &result.text(),
@@ -2567,7 +2666,7 @@ fn apply_now(
     engine::activity_append(
         log_path,
         scope_name,
-        &format!("synca {}", args.join(" ")),
+        &engine::shown_command(&args),
         if result.ok { "ok" } else { "error" },
         result.code,
         &result.text(),
@@ -3850,6 +3949,7 @@ struct SyncaDevState<'a> {
     providers: serde_json::Value,
     plan: Option<serde_json::Value>,
     sidebar_width: f32,
+    list_height: f32,
 }
 
 #[cfg(feature = "devtools")]
@@ -3900,6 +4000,7 @@ fn synca_state_value(state: &SyncaDevState<'_>) -> serde_json::Value {
         "providers": state.providers,
         "plan": state.plan,
         "sidebarWidth": state.sidebar_width,
+        "listHeight": state.list_height,
     })
 }
 
@@ -3977,7 +4078,8 @@ fn synca_state_schema() -> serde_json::Value {
                     "notes": {"type": "array", "items": {"type": "string"}}
                 }
             },
-            "sidebarWidth": {"type": "number", "minimum": 240, "maximum": 560}
+            "sidebarWidth": {"type": "number", "minimum": 240, "maximum": 560},
+            "listHeight": {"type": "number", "minimum": 0}
         }),
         &[
             "scope",
@@ -3990,6 +4092,7 @@ fn synca_state_schema() -> serde_json::Value {
             "mcpRegistry",
             "providers",
             "sidebarWidth",
+            "listHeight",
         ],
     )
 }
@@ -4638,22 +4741,17 @@ impl ns_ui::DevControl for SyncaWindow {
                         })
                     }),
                     sidebar_width: self.sidebar_width,
+                    list_height: f32::from(self.list_scroll.bounds().size.height),
                 }))
             }
             "scope" => {
                 // In memory only: nothing is saved, so the real workspace
                 // list and its active project come back with `scope name=user`.
                 if request.get("name").and_then(|value| value.as_str()) == Some("workspace") {
-                    self.scope = Scope::Project;
-                    self.active_project = None;
+                    self.show_place(Scope::Project, None, cx);
                 } else {
-                    self.scope = Scope::User;
-                    self.active_project = engine::projects().1;
+                    self.show_place(Scope::User, engine::projects().1, cx);
                 }
-                self.selected = None;
-                self.bulk.clear();
-                self.anchor = None;
-                self.reload(cx);
                 Ok(serde_json::json!({ "scope": self.scope_name() }))
             }
             "fail" => {
@@ -5039,6 +5137,7 @@ mod dev_contract_tests {
                     serde_json::json!({"title": "check updates", "actions": 1, "notes": ["update: demo"]}),
                 ),
                 sidebar_width: 320.,
+                list_height: 400.,
             }),
             "synca",
         );
@@ -5093,6 +5192,7 @@ mod dev_contract_tests {
                 providers: crate::providers::state_value(&ProvidersState::new(), false),
                 plan: None,
                 sidebar_width: 320.,
+                list_height: 400.,
             }),
             "synca",
         );
@@ -5605,6 +5705,20 @@ mod view_tests {
             vec![("name".to_string(), "a | b".to_string())]
         );
         assert_eq!(body, "body");
+    }
+
+    #[test]
+    fn a_selected_row_follows_its_entry_when_the_list_changes() {
+        let list = |keys: &[(Kind, &str)]| {
+            keys.iter()
+                .map(|(kind, key)| menu_entry(*kind, key, engine::Origin::Local, None))
+                .collect::<Vec<_>>()
+        };
+        let before = list(&[(Kind::Skill, "b"), (Kind::Skill, "c"), (Kind::Mcp, "b")]);
+        let after = list(&[(Kind::Skill, "a"), (Kind::Skill, "b"), (Kind::Mcp, "b")]);
+        assert_eq!(moved_row(&before, &after, 0), Some(1));
+        assert_eq!(moved_row(&before, &after, 1), None);
+        assert_eq!(moved_row(&before, &after, 2), Some(2));
     }
 
     #[test]

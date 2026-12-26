@@ -251,16 +251,19 @@ pub fn add_mcp(
         transport.into(),
     ];
     args.extend(scope_args(scope, dir)?);
-    if !command.is_empty() {
+    // The form keeps what was typed for the other transports; those fields are
+    // hidden and must not be sent.
+    let stdio = transport == "stdio";
+    if stdio && !command.is_empty() {
         args.extend(["--command".into(), command.into()]);
     }
-    if !url.is_empty() {
+    if !stdio && !url.is_empty() {
         args.extend(["--url".into(), url.into()]);
     }
     for (key, value) in env {
         args.extend(["--env".into(), format!("{key}={value}")]);
     }
-    for (name, value) in headers {
+    for (name, value) in headers.iter().filter(|_| !stdio) {
         args.extend(["--header".into(), format!("{name}={value}")]);
     }
     args.extend([
@@ -1867,6 +1870,47 @@ pub fn activity_page(path: &std::path::Path, limit: usize) -> Vec<LogEntry> {
     entries
 }
 
+/// The command line Activity keeps and shows: every value that can be a
+/// credential is masked. The log is a plain file that outlives the command.
+pub fn shown_command(args: &[String]) -> String {
+    let mut shown = vec!["synca".to_string()];
+    let mut flag = "";
+    for arg in args {
+        shown.push(match flag {
+            "--env" | "--header" | "--arg" => match arg.split_once('=') {
+                Some((name, _)) => format!("{name}={MASK}"),
+                None => MASK.into(),
+            },
+            "--command" => match arg.trim().split_once(char::is_whitespace) {
+                Some((program, _)) => format!("{program} {MASK}"),
+                None => arg.clone(),
+            },
+            _ => shown_url(arg),
+        });
+        flag = arg;
+    }
+    shown.join(" ")
+}
+
+const MASK: &str = "••••••";
+
+/// `text` without the login and the query of a URL.
+fn shown_url(text: &str) -> String {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return text.into();
+    };
+    let (rest, query) = match rest.find(['?', '#']) {
+        Some(at) => (&rest[..at], format!("?{MASK}")),
+        None => (rest, String::new()),
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = match host.rsplit_once('@') {
+        Some((_, host)) => format!("{MASK}@{host}"),
+        None => host.into(),
+    };
+    format!("{scheme}://{host}{path}{query}")
+}
+
 pub fn activity_append(
     path: &std::path::Path,
     scope: &str,
@@ -1898,7 +1942,15 @@ pub fn activity_append(
         return;
     };
     line.push(b'\n');
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    if let Ok(mut file) = options.open(path) {
         let _ = file.write_all(&line);
     }
 }
@@ -2843,6 +2895,73 @@ mod tests {
         assert_eq!(format_installs(1_200), "1.2k");
         assert_eq!(format_installs(24_000), "24k");
         assert_eq!(format_installs(4_082_959), "4.1M");
+    }
+
+    #[test]
+    fn activity_shows_no_credential() {
+        let env = [("TOKEN".to_string(), "hunter2".to_string())];
+        let header = [("X-Key".to_string(), "hunter2=x".to_string())];
+        for (transport, parts) in [
+            ("stdio", ["synca mcp add files", "TOKEN=", "npx"]),
+            ("http", ["TOKEN=", "X-Key=", "@e.test/mcp"]),
+        ] {
+            let args = add_mcp(
+                Scope::User,
+                None,
+                "files",
+                transport,
+                "npx server --token hunter2",
+                "https://me:hunter2@e.test/mcp?key=hunter2",
+                &env,
+                &header,
+                true,
+                false,
+            )
+            .unwrap();
+            let shown = shown_command(&args);
+            assert!(!shown.contains("hunter2"), "{shown}");
+            for part in parts {
+                assert!(shown.contains(part), "{part}: {shown}");
+            }
+        }
+        assert_eq!(
+            shown_command(&["skills".into(), "list".into(), "--json".into()]),
+            "synca skills list --json"
+        );
+    }
+
+    #[test]
+    fn a_new_server_gets_only_the_fields_of_its_transport() {
+        let add = |transport: &str| {
+            let headers = [("X-Key".to_string(), "v".to_string())];
+            let url = "https://e.test/mcp";
+            add_mcp(
+                Scope::User,
+                None,
+                "a",
+                transport,
+                "npx a",
+                url,
+                &[],
+                &headers,
+                true,
+                true,
+            )
+            .unwrap()
+            .join(" ")
+        };
+        let stdio = add("stdio");
+        assert!(stdio.contains("--command npx a"), "{stdio}");
+        assert!(
+            !stdio.contains("--url") && !stdio.contains("--header"),
+            "{stdio}"
+        );
+        let http = add("http");
+        assert!(
+            http.contains("--url") && http.contains("--header"),
+            "{http}"
+        );
+        assert!(!http.contains("--command"), "{http}");
     }
 
     #[test]

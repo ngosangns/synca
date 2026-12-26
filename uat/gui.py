@@ -138,6 +138,10 @@ def other_homes(app, box, env, out, window, fake, binary, invocations):
                         screen.do("panel", name="settings")
                         screen.wait("providers", lambda s: s["providers"]["status"] == "ready")
                         screen.shot(name + "-settings")
+                        # Down to the provider filter.
+                        screen.do("pointer", kind="wheel", x=width - 110, y=450, dy=-330)
+                        time.sleep(0.3)
+                        screen.shot(name + "-settings-filter")
                         screen.do("panel", name="closed")
                         screen.do("select", index=0, back=True)
                     else:
@@ -462,6 +466,84 @@ def apply_flows(window, box, fake):
     check(state["failures"] > before, "a plan made for another scope was not refused")
     window.do("scope", name="user")
     window.wait("user again", lambda s: s["scope"] == "user" and s["entries"] > 0 and settled(s))
+    short_window_with_failures(window, box)
+    right_rows(window, box)
+    secrets_stay_out_of_activity(window, box, activity)
+
+
+def short_window_with_failures(window, box):
+    """Several failures in the smallest window still leave rows to read."""
+    box.check(window.do("state")["failures"] >= 2, "fewer than two failures are on screen")
+    left = {}
+    for width in (640, 800):
+        window.do("resize", width=width, height=480)
+        window.do("select", index=0, back=True)
+        time.sleep(0.4)
+        window.shot("failures-short-%d" % width)
+        # A heading of 24 and a column head of 24 come before the first row of 32.
+        left[width] = (window.do("state")["listHeight"] - 48) / 32
+    window.do("resize", width=1280, height=820)
+    box.check(left[640] >= 3 and left[800] >= 1.5, "rows left at 480 high: %s" % left)
+
+
+def right_rows(window, box):
+    """Remove acts on a key in the scope on screen, so the rows must be that scope's,
+    and a selection must stay on the entries that were picked."""
+    check = box.check
+
+    # The user list is slow and the scope changes before it arrives.
+    cli = box.path(".local/bin/synca")
+    real = cli.with_name("synca-real")
+    cli.rename(real)
+    cli.write_text('#!/bin/sh\ncase "$*" in "skills list --scope user"*) '
+                   '[ -e "$HOME/slow-user" ] && sleep 3 ;; esac\nexec "%s" "$@"\n' % real)
+    cli.chmod(0o755)
+    box.write("slow-user", "")
+    window.do("scope", name="workspace")
+    window.do("scope", name="user")
+    window.do("scope", name="workspace")
+    time.sleep(5)
+    state = window.do("state")
+    window.shot("late-user-list")
+    check(state["scope"] == "workspace" and state["entries"] == 0,
+          "%d user entries are listed as the workspace's" % state["entries"])
+    box.path("slow-user").unlink()
+    cli.unlink()
+    real.rename(cli)
+    window.do("scope", name="user")
+    total = window.wait("user list", lambda s: s["scope"] == "user" and s["entries"] > 0 and settled(s))["entries"]
+
+    # Two rows are picked, then another tool installs a skill that sorts first.
+    window.do("select", index=1)
+    window.do("select", index=2, mode="add")
+    before = window.do("state")
+    box.run("skills", "install", str(box.skill("src", "aaa-first", "# First")))
+    window.do("install", source="local")
+    window.do("preview", source=str(box.skill("src", "zzz-last", "# Last")))
+    window.wait("a plan", lambda s: s.get("plan") and s["screen"].endswith("plan") and settled(s))
+    window.do("apply")
+    after = window.wait("both skills", lambda s: s["entries"] == total + 2 and settled(s))
+    window.do("close")
+    window.shot("selection-after-a-shift")
+    check(after["selection"]["key"] == before["selection"]["key"],
+          "the selection moved from %s to %s" % (before["selection"]["key"], after["selection"]["key"]))
+    check(after["selection_rows"] == [row + 1 for row in before["selection_rows"]],
+          "picked rows %s are now %s" % (before["selection_rows"], after["selection_rows"]))
+
+
+def secrets_stay_out_of_activity(window, box, activity):
+    window.do("mcp", transport="stdio", name="private", command="/bin/echo --key " + harness.CANARY,
+              env="TEAM=" + harness.CANARY)
+    window.do("preview")
+    window.wait("a plan", lambda s: s.get("plan") and s["screen"].endswith("plan") and settled(s))
+    window.do("apply")
+    window.wait("the server", lambda s: settled(s) and "private" in box.read(".claude.json"))
+    window.do("close")
+    window.do("panel", name="activity")
+    window.shot("activity-without-secrets")
+    window.do("panel", name="closed")
+    box.check("mcp add private" in activity(), "Activity does not show the command")
+    box.check(harness.CANARY not in activity(), "Activity keeps a secret in plain text")
 
 
 def main():

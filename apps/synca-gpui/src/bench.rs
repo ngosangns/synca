@@ -5,10 +5,10 @@ use gpui::SharedString;
 
 use crate::engine::PROVIDERS;
 use crate::{
-    Apply, Conflict, Entry, InventoryCache, Kind, ListSort, PlanView, Policy, SortColumn, Target,
-    TreeItem, chosen_file, entry_matches, inventory_row_meta, inventory_rows, keys_for_kind,
-    markdown_with_metadata, open_folders, relative_label, row_top, rows_in_view, shown_scope,
-    tree_nodes, visible_entries, workspace_parts,
+    Apply, Conflict, Entry, InventoryCache, Kind, ListSort, Place, PlanView, Policy, Scope,
+    SortColumn, Target, TreeItem, chosen_file, entry_matches, inventory_row_meta, inventory_rows,
+    keys_for_kind, markdown_with_metadata, open_folders, relative_label, row_top, rows_in_view,
+    shown_scope, tree_nodes, visible_entries, workspace_parts,
 };
 
 const ENTRIES: usize = 5_000;
@@ -232,6 +232,11 @@ fn perf_bench_large() {
     let long_markdown = document(256 * 1024);
     let items = tree();
     let plan = PlanView {
+        place: Place {
+            scope: Scope::User,
+            dir: None,
+            disabled: Vec::new(),
+        },
         notes: Vec::new(),
         title: "Synthetic sync preview".into(),
         output: "\u{1b}[33mconflict\u{1b}[0m skill entry across providers\n".repeat(4_000),

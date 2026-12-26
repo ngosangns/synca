@@ -480,7 +480,7 @@ fn section(window: &mut SyncaWindow, width: f32, cx: &mut Context<SyncaWindow>) 
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(200.))
+                            .min_w(px(140.))
                             .child(Input::new(&window.providers_input).cleanable(true)),
                     )
                     .child(sort_row(window, cx)),
