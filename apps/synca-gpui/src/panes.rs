@@ -118,7 +118,8 @@ pub(crate) fn settings_body(
                     ))
                 })
                 .child(
-                    DescriptionList::horizontal()
+                    // Stacked: a label beside it leaves no room in a narrow window.
+                    DescriptionList::vertical()
                         .columns(1)
                         .child(DescriptionItem::new("Installed").value(version.clone())),
                 )
@@ -144,7 +145,9 @@ pub(crate) fn settings_body(
     let providers = providers::group(window, content_w, cx);
     Settings::new("settings")
         .searchable(false)
-        .sidebar_width(px(130.))
+        // A narrow window needs the room for the page itself.
+        .sidebar_width(px(if content_w < 420. { 132. } else { 160. }))
+        .sidebar_size_range(px(132.)..px(360.))
         .page(
             SettingPage::new("General")
                 .group(updates)
@@ -266,10 +269,19 @@ pub(crate) fn install_dialog(
         (InstallTab::McpRegistry, "MCP Registry"),
     ];
     let entity = cx.entity();
+    // The four full names need about 400 points.
+    let narrow = f32::from(frame.viewport_size().width) < 460.;
     let strip = TabBar::new("install-tabs")
         .segmented()
+        .when(narrow, |strip| strip.small())
         .selected_index(TABS.iter().position(|(item, _)| *item == tab).unwrap_or(0))
-        .children(TABS.map(|(_, label)| Tab::new().label(label)))
+        .children(TABS.map(|(tab, label)| {
+            Tab::new().label(if narrow && tab == InstallTab::Mcp {
+                "MCP"
+            } else {
+                label
+            })
+        }))
         .on_click(move |index: &usize, _, cx| {
             let tab = TABS[*index].0;
             entity.update(cx, |this, cx| this.pick_install_tab(tab, cx));
@@ -283,7 +295,7 @@ pub(crate) fn install_dialog(
     v_flex()
         .w_full()
         .gap_3()
-        .children(window.failure_strip(cx))
+        .children(window.failure_strip(frame, cx))
         .child(
             div()
                 .text_sm()
@@ -476,14 +488,18 @@ fn mcp_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Di
 }
 
 /// The dry-run plan: what would change, the conflicts to decide, and Apply.
-pub(crate) fn plan_body(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+pub(crate) fn plan_body(
+    window: &mut SyncaWindow,
+    frame: &Window,
+    cx: &mut Context<SyncaWindow>,
+) -> gpui::Div {
     if let Some(output) = window.plan.as_ref().map(|plan| plan.output.as_str())
         && window.plan_clean.is_none()
     {
         let clean = ns_ui::strip_ansi(output);
         window.plan_clean = Some(SharedString::from(clean));
     }
-    let failures = window.failure_strip(cx);
+    let failures = window.failure_strip(frame, cx);
     let Some(plan) = window.plan.as_ref() else {
         return v_flex().child(empty(
             IconName::ListChecks,
@@ -491,10 +507,10 @@ pub(crate) fn plan_body(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>)
             Some("Preview a sync, an install, or an MCP change first."),
         ));
     };
-    let counts = plan
-        .chips
-        .iter()
-        .map(|(kind, count)| DescriptionItem::new(kind.clone()).value(count.to_string()));
+    let counts = plan.chips.iter().map(|(kind, count)| {
+        // Spaces let a long kind wrap between words.
+        DescriptionItem::new(kind.replace('_', " ")).value(count.to_string())
+    });
     let mut body = v_flex().w_full().gap_3().children(failures).child(
         DescriptionList::horizontal()
             .columns(1)
@@ -560,13 +576,14 @@ pub(crate) fn plan_body(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>)
         ))
     } else {
         let hint = format!("Apply this plan: {}", plan.title);
+        let applying = window.applying;
         body.child(h_flex().child(tipped(
             "apply",
             Some(IconName::Check),
             "Apply",
             hint,
             gpui_kit::component::button::ButtonVariant::Primary,
-            false,
+            applying,
             cx.listener(|this, _, _, cx| this.apply_plan(cx)),
         )))
     };

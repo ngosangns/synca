@@ -20,11 +20,14 @@ python3 -B uat/run.py --only hook     # stories whose name contains "hook"
 python3 -B uat/gui.py
 ```
 
+Run it with `python3 -B uat/gui.py` or, with a recorded report, `task uat:window`; `task uat` does the same for the CLI. Besides every screen it applies plans (also twice, and one that fails), installs from a folder, removes with cancel and confirm, runs Sync all, changes scope during a preview, and opens an empty and a full home at 360, 768 and 1280 points in both themes.
+
 Builds `synca-gpui` with `--features devtools`, starts it without taking the foreground, and drives it over its Dev socket. It saves a screenshot of every screen and an `index.html` to page through them, and fails unless every dev command the window publishes was used. It needs a macOS desktop and access to the `ns-gpui` repository.
 
 ## Not covered
 
-- Applying a plan from the window: the Dev protocol has no command that presses Apply.
+- Choosing a folder or a workspace in the window: both open a macOS panel.
+- Keyboard only is checked for shortcuts and Escape, not for reaching every control with Tab.
 - A successful `synca update`: the release URL is fixed, so only the refusal and offline paths run here. The download path is covered by `go/internal/updater` tests with a fake transport.
 - Real agents reading the files synca writes.
 - Linux and Windows.
