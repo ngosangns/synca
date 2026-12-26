@@ -167,6 +167,10 @@ func neededBy(scope Scope, cwd, path string) string {
 		}
 		for _, e := range entries {
 			p := filepath.Join(root.Path, e.Name())
+			// A link a killed run had set aside is nobody's.
+			if isSyncaTemp(e.Name()) {
+				continue
+			}
 			if physicalPath(p) != self && e.Type()&fs.ModeSymlink != 0 && dependsOn(p, path) {
 				return p
 			}
