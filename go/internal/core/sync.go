@@ -908,7 +908,8 @@ func copyTree(src, dst string, allLinks bool) error {
 			if err != nil {
 				return err
 			}
-			if inTreeLink(src, p, target) {
+			// A downloaded link must stay inside on disk, not only as text.
+			if inTreeLink(src, p, target) && (allLinks || !stepsThroughLink(p, target)) {
 				return os.Symlink(target, dest)
 			}
 			// Written absolute, so it means the same from the new directory.

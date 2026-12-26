@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/ngosangns/synca/go/internal/logx"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,9 +83,20 @@ func ParseSource(src string) (SourceSpec, error) {
 		if owner, repo, ok := githubURL(s); ok {
 			return githubSpec(owner, repo), nil
 		}
-		return SourceSpec{URL: s, Source: s, Type: "git"}, nil
+		return SourceSpec{URL: s, Source: withoutLogin(s), Type: "git"}, nil
 	}
 	return SourceSpec{Local: true, Path: s}, nil
+}
+
+// withoutLogin drops the user and password of an http(s) Git URL, where either
+// can be a token. Other text is returned as it is.
+func withoutLogin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 func githubSpec(owner, repo string) SourceSpec {
@@ -171,9 +183,12 @@ func ResolveNamedSkill(src, skill string) (*Resolved, error) {
 	}
 	repo, err := CloneRepo(spec.URL, spec.Ref)
 	if err != nil {
-		return nil, fmt.Errorf("git clone failed for %s", src)
+		return nil, fmt.Errorf("git clone failed for %s", maskSecretsInString(withoutLogin(src)))
 	}
 	dir, err := repo.pick(spec.Skill)
+	if err == nil && !within(dir, repo.Root) {
+		err = fmt.Errorf("the skill folder in %s is a link out of the repository", spec.Source)
+	}
 	if err != nil {
 		repo.Cleanup()
 		return nil, err
@@ -195,6 +210,11 @@ func CloneRepo(url, ref string) (*Repo, error) {
 	tmp, err := os.MkdirTemp("", "synca-*")
 	if err != nil {
 		return nil, err
+	}
+	// macOS keeps the temporary directory behind a link. Skill folders are
+	// resolved, so the root is too: the lock records one relative to the other.
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
 	}
 	cleanup := func() { _ = os.RemoveAll(tmp) }
 	dest := filepath.Join(tmp, "repo")

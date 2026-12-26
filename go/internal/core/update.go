@@ -154,6 +154,10 @@ func PlanUpdateSkills(scope Scope, cwd string, names []string, agentsFilter []Ag
 				dir = found.dir
 				folder = found.Path
 			}
+			if !within(dir, repo.Root) {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("skipped: %s (its folder in %s is outside the repository)", k, g.source))
+				continue
+			}
 			var changed bool
 			if e.FolderHash != "" && isTreeID(e.FolderHash) {
 				changed = repo.treeHash(folder) != e.FolderHash
@@ -278,6 +282,10 @@ func PlanRestoreSkills(scope Scope, cwd string, names []string, agentsFilter []A
 		}
 		if dir == "" {
 			plan.Notes = append(plan.Notes, fmt.Sprintf("skipped: %s (no longer in %s)", k, e.Source))
+			continue
+		}
+		if !within(dir, repo.Root) {
+			plan.Notes = append(plan.Notes, fmt.Sprintf("skipped: %s (its folder in %s is outside the repository)", k, e.Source))
 			continue
 		}
 		spec := SourceSpec{URL: url, Source: e.Source, Type: e.SourceType, Ref: e.Ref}

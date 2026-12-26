@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -199,32 +200,38 @@ func LoadMcpCatalog(source string) (*McpCatalog, error) {
 	}
 	catalog := &McpCatalog{}
 	if err := json.Unmarshal(data, catalog); err != nil {
-		return nil, fmt.Errorf("%s is not a valid catalog: %w", source, err)
+		return nil, fmt.Errorf("%s is not a valid catalog: %w", maskSecretsInString(source), err)
 	}
 	return catalog, nil
 }
 
 func fetchMcpCatalogURL(raw string) ([]byte, error) {
+	shown := maskSecretsInString(raw)
 	req, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil {
-		return nil, fmt.Errorf("invalid catalog URL %q: %w", MaskURL(raw), err)
+		return nil, fmt.Errorf("invalid catalog URL %q", shown)
 	}
 	req.Header.Set("User-Agent", "synca/"+Version)
 	client := &http.Client{Timeout: mcpCatalogTimeout, Transport: logx.Transport(nil)}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		// The client's own error repeats the whole URL.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("%s is unreachable: %w", shown, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s returned %s", MaskURL(raw), resp.Status)
+		return nil, fmt.Errorf("%s returned %s", shown, resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, mcpCatalogMaxBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > mcpCatalogMaxBytes {
-		return nil, fmt.Errorf("catalog at %s is larger than %d MB", MaskURL(raw), mcpCatalogMaxBytes>>20)
+		return nil, fmt.Errorf("catalog at %s is larger than %d MB", shown, mcpCatalogMaxBytes>>20)
 	}
 	return data, nil
 }
@@ -273,7 +280,7 @@ func PlanMcpCatalogImport(scope Scope, cwd, source string, catalog *McpCatalog, 
 	plan := &ManagePlan{
 		Scope:  scope.String(),
 		DryRun: true,
-		Notes:  []string{fmt.Sprintf("import mcp catalog from %s", source)},
+		Notes:  []string{fmt.Sprintf("import mcp catalog from %s", maskSecretsInString(source))},
 	}
 	keys := make([]string, 0, len(catalog.Servers))
 	for key := range catalog.Servers {

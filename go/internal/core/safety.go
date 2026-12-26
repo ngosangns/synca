@@ -232,6 +232,22 @@ func inTreeLink(root, path, target string) bool {
 // panic to stop a run there, the way a killed process would stop.
 var step = func() {}
 
+// stepsThroughLink reports whether the target of the link at path goes on past
+// another link. inTreeLink reads ".." as text, but after a link it means the
+// folder above what that link reaches, which can be outside the tree. The last
+// component may be a link: it is checked on its own.
+func stepsThroughLink(path, target string) bool {
+	at := filepath.Dir(path)
+	parts := strings.Split(filepath.ToSlash(target), "/")
+	for _, part := range parts[:len(parts)-1] {
+		at = filepath.Join(at, part)
+		if st, err := os.Lstat(at); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // SyncaStateDir holds synca's machine-local state.
 func SyncaStateDir() string { return filepath.Join(HomeDir(), ".local", "state", "synca") }
 
