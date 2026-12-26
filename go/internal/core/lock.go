@@ -103,6 +103,11 @@ func ReadLock(scope Scope, cwd string) map[string]LockEntry {
 	for name, raw := range lf.skills {
 		var e LockEntry
 		if json.Unmarshal(raw, &e) == nil {
+			// The user lock keeps the login to update a private skill with, so
+			// one written world-readable by an older version is closed here.
+			if scope == ScopeUser && (e.Source != withoutLogin(e.Source) || e.SourceURL != withoutLogin(e.SourceURL)) {
+				_ = os.Chmod(path, 0o600)
+			}
 			// Shown in lists and notes; older versions kept the login here.
 			e.Source = withoutLogin(e.Source)
 			out[NormalizeKey(name)] = e
@@ -145,8 +150,17 @@ func (lf *lockFile) save() error {
 	if lf.version() == projectLockVer {
 		pretty.WriteByte('\n')
 	}
-	// The skills CLI writes this file too.
-	return atomicReplace(lf.path, pretty.Bytes(), 0o644, func() error { return lf.was.unchanged(lf.path) })
+	// The skills CLI writes this file too. The user's may hold the login of a
+	// Git URL, so it is private; the project's is committed and holds none.
+	mode := os.FileMode(0o644)
+	if lf.version() == globalLockVer {
+		mode = 0o600
+		// A rewrite keeps the mode the file has.
+		if err := os.Chmod(lf.path, mode); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return atomicReplace(lf.path, pretty.Bytes(), mode, func() error { return lf.was.unchanged(lf.path) })
 }
 
 // findName returns the lock key whose normalized form is key.

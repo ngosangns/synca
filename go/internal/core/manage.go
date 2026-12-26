@@ -33,8 +33,9 @@ type ManageAction struct {
 	Mcp *McpNormalized `json:"-"`
 	// McpOrigin is the lock entry a record_mcp_origin action writes.
 	McpOrigin *McpLockEntry `json:"-"`
-	// seen is what a removal found at Path when it was planned, and copies are
-	// the folders of which one must hold the same skill for it to go.
+	// seen is what a removal found at Path (for an MCP server: its entry in the
+	// config) when it was planned, and copies are the folders of which one must
+	// hold the same skill for it to go.
 	seen   string
 	copies []string
 }
@@ -346,6 +347,7 @@ func PlanRemoveMcp(scope Scope, cwd, name string, agentsFilter []AgentKind, keep
 				if !keepHub {
 					plan.Actions = append(plan.Actions, ManageAction{
 						Kind: "remove_mcp_hub", Hub: p.Path, Server: key,
+						seen: mcpEntryState(p.Path, "", key),
 					})
 				}
 				continue
@@ -355,6 +357,7 @@ func PlanRemoveMcp(scope Scope, cwd, name string, agentsFilter []AgentKind, keep
 			}
 			plan.Actions = append(plan.Actions, ManageAction{
 				Kind: "remove_mcp_agent", Path: p.Path, Agent: p.Agent, Server: key,
+				seen: mcpEntryState(p.Path, p.Agent, key),
 			})
 		}
 	}
@@ -390,7 +393,12 @@ func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, err
 	var log []string
 	var failures []error
 	failedSkills := map[string]bool{}
+	keptServers := map[string]bool{}
 	for _, a := range plan.Actions {
+		if a.Kind == "forget_mcp_origin" && keptServers[a.Server] {
+			log = append(log, fmt.Sprintf("kept the origin of mcp %s: an earlier step failed", a.Server))
+			continue
+		}
 		if a.SkillKey != "" && failedSkills[a.SkillKey] && (a.Kind == "symlink_skill" || a.Kind == "record_origin" || a.Kind == "forget_origin") {
 			log = append(log, fmt.Sprintf("skipped %s for skill %s: an earlier step failed", a.Kind, a.SkillKey))
 			continue
@@ -401,6 +409,9 @@ func ApplyManagePlan(plan *ManagePlan, mcpPayload *McpNormalized) ([]string, err
 			subject := a.SkillKey
 			if subject == "" {
 				subject = a.Server
+			}
+			if a.Kind == "remove_mcp_hub" || a.Kind == "remove_mcp_agent" {
+				keptServers[a.Server] = true
 			}
 			if a.Kind == "copy_skill" || a.Kind == "purge_canonical_skill" {
 				failedSkills[a.SkillKey] = true
@@ -523,11 +534,17 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 			log = append(log, fmt.Sprintf("forgot origin of mcp %s", a.Server))
 		}
 	case "remove_mcp_hub":
+		if err := stillTheServer(a, a.Hub); err != nil {
+			return log, err
+		}
 		if err := removeMcpFromJSONHub(a.Hub, a.Server); err != nil {
 			return log, err
 		}
 		log = append(log, fmt.Sprintf("hub remove %s from %s", a.Server, a.Hub))
 	case "remove_mcp_agent":
+		if err := stillTheServer(a, a.Path); err != nil {
+			return log, err
+		}
 		if err := removeMcpFromAgent(a.Path, a.Agent, a.Server); err != nil {
 			return log, err
 		}
@@ -535,6 +552,58 @@ func applyManageAction(a ManageAction, mcpPayload *McpNormalized) ([]string, err
 		log = append(log, fmt.Sprintf("removed mcp %s from %s (%s)", a.Server, a.Path, a.Agent))
 	}
 	return log, nil
+}
+
+// mcpEntryState is what a config holds for server, "" when it holds nothing or
+// cannot be read (the removal itself then reports why).
+func mcpEntryState(path, agent, server string) string {
+	var root map[string]any
+	field := "mcpServers"
+	switch agent {
+	case "grok":
+		field = "mcp_servers"
+		was, err := readText(path)
+		if err != nil {
+			return ""
+		}
+		if _, err := toml.Decode(string(was.data), &root); err != nil {
+			return ""
+		}
+	default:
+		if agent == "opencode" {
+			field = "mcp"
+		}
+		obj, _, err := readJSONObject(path)
+		if err != nil {
+			return ""
+		}
+		root = obj
+	}
+	servers, _ := root[field].(map[string]any)
+	found := map[string]any{}
+	for name, entry := range servers {
+		if NormalizeKey(name) == NormalizeKey(server) {
+			found[name] = entry
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	// Keys marshal sorted, so only a real change differs.
+	data, err := json.Marshal(found)
+	if err != nil {
+		return fmt.Sprint(found)
+	}
+	return string(data)
+}
+
+// stillTheServer fails when the config holds another server under this name
+// than the plan showed. One that is gone already needs no removal.
+func stillTheServer(a ManageAction, path string) error {
+	if now := mcpEntryState(path, a.Agent, a.Server); now != "" && now != a.seen {
+		return fmt.Errorf("kept %s in %s: it changed after the plan was made, run again", a.Server, path)
+	}
+	return nil
 }
 
 // deleteNormalized removes every entry whose name is the same MCP key.
