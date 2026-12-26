@@ -113,6 +113,10 @@ def mcp_registry(s):
     s.check("@uat/files" in s.read(".claude.json"), "installed")
     s.run("mcp", "install", "io.uat/files", "--name", "files", "--env", "UAT_TOKEN=x", "--arg", "root=/tmp", code=2)
     s.run("mcp", "install", "io.uat/files", "--name", "files", "--env", "UAT_TOKEN=" + CANARY, "--arg", "root=/tmp", "--force")
+    out = s.run("mcp", "install", "io.uat/files", "--name", "files", "--env", "UAT_TOKEN=", "--arg", "root=/tmp",
+                "--unset-env", "NONE", "--unset-header", "NONE", "--force").out
+    s.check("env UAT_TOKEN: stored value kept" in out, "a blank keeps the value")
+    s.check(CANARY in s.read(".claude.json"), "the stored value is still there")
     s.run("mcp", "install", "io.uat/web", "--header", "Authorization=Bearer " + CANARY, "--agents", "cursor")
     s.fake.mcp_version = "2.0.0"
     s.run("mcp", "update", "--dry-run", "--json", "--scope", "user")

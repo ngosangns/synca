@@ -1268,6 +1268,7 @@ func writeMcpServersJSON(path, server string, norm *McpNormalized, merge bool) e
 		mergeEnv(obj, servers[name])
 		mergeHeaders(obj, servers[name])
 	}
+	dropUnset(obj, norm)
 	servers[name] = obj
 	return writeJSONPretty(path, was, root)
 }
@@ -1340,6 +1341,7 @@ func writeOpencode(path, server string, norm *McpNormalized, merge bool) error {
 		}
 		mergeHeaders(obj, old)
 	}
+	dropUnset(obj, norm)
 	mcp[name] = obj
 	return writeJSONPretty(path, was, root)
 }
@@ -1397,6 +1399,7 @@ func writeGrokToml(path, server string, norm *McpNormalized, merge bool) error {
 			tbl[key] = out
 		}
 	}
+	dropUnset(tbl, norm)
 	servers[name] = tbl
 
 	var sb strings.Builder

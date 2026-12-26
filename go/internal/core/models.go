@@ -149,6 +149,9 @@ type McpNormalized struct {
 	// writing agent configs. Values are masked in every command output.
 	HeaderKeys []string          `json:"header_keys"`
 	Headers    map[string]string `json:"headers,omitempty"`
+	// UnsetEnv and UnsetHeaders name stored values a write removes.
+	UnsetEnv     []string `json:"-"`
+	UnsetHeaders []string `json:"-"`
 }
 
 type McpPresence struct {

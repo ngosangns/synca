@@ -21,7 +21,7 @@ var switchFlags = map[string]bool{
 }
 
 // repeatableFlags may be given more than once.
-var repeatableFlags = map[string]bool{"env": true, "header": true, "arg": true}
+var repeatableFlags = map[string]bool{"env": true, "header": true, "arg": true, "unset-env": true, "unset-header": true}
 
 // maxArgs is how many plain arguments a command takes; -1 is any number.
 var maxArgs = map[string]int{

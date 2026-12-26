@@ -170,7 +170,7 @@ func runMcpInfo(f *flags, jsonOut bool) error {
 
 func runMcpInstall(f *flags, jsonOut bool) error {
 	if len(f.pos) != 1 {
-		return failUsage(jsonOut, "usage: synca mcp install <name> [--version V] [--name KEY] [--package npm|pypi|oci] [--transport stdio|http|sse] [--env KEY=VAL]... [--header NAME=VAL]... [--arg NAME=VAL]... [--dry-run]", "see: synca mcp --help")
+		return failUsage(jsonOut, "usage: synca mcp install <name> [--version V] [--name KEY] [--package npm|pypi|oci] [--transport stdio|http|sse] [--env KEY=VAL]... [--header NAME=VAL]... [--unset-env KEY]... [--unset-header NAME]... [--arg NAME=VAL]... [--dry-run]", "see: synca mcp --help")
 	}
 	scope, err := scopeOf(f)
 	if err != nil {
@@ -208,6 +208,9 @@ func runMcpInstall(f *flags, jsonOut bool) error {
 		Enabled:     f.boolVal("enabled"),
 	})
 	if err != nil {
+		return failUsage(jsonOut, err.Error(), "see: synca mcp --help")
+	}
+	if err := setUnset(norm, f); err != nil {
 		return failUsage(jsonOut, err.Error(), "see: synca mcp --help")
 	}
 	variant, err := core.SelectedMcpRegistryVariant(&rec.Server, f.str("package", ""), f.str("transport", ""))

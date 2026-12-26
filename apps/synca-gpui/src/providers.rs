@@ -568,11 +568,6 @@ fn managed_keys(info: &ProviderInfo) -> Option<(usize, &'static str, &'static st
         .map(|(index, entry)| (index, entry.0, entry.1))
 }
 
-/// One row with an on/off switch. The six built-in agents save their choice
-/// in the disabled list and sync for real; the rest save theirs in the
-/// enabled list. Only the six get a labelled Delete data button. The CLI
-/// cannot clear the others yet.
-#[allow(clippy::too_many_arguments)]
 impl SyncaWindow {
     /// Flips one provider's switch and saves it. A provider synca manages is on
     /// unless listed as disabled; any other is off unless listed as enabled.
@@ -598,6 +593,11 @@ impl SyncaWindow {
     }
 }
 
+/// One row with an on/off switch. The six built-in agents save their choice
+/// in the disabled list and sync for real; the rest save theirs in the
+/// enabled list. Only the six get a labelled Delete data button. The CLI
+/// cannot clear the others yet.
+#[allow(clippy::too_many_arguments)]
 fn provider_toggle_row(
     window: &SyncaWindow,
     index: usize,

@@ -359,6 +359,9 @@ func PlanMcpCatalogImport(scope Scope, cwd, source string, catalog *McpCatalog, 
 		plan.Notes = append(plan.Notes, "every server is up to date; nothing to import")
 	} else {
 		plan.Notes = append(plan.Notes, "env and header values are written verbatim; keep the catalog private")
+		for _, k := range keepStoredValues(plan, nil, scope, cwd) {
+			plan.Notes = append(plan.Notes, fmt.Sprintf("%s %s of %s: stored value kept", k.field, k.name, k.server))
+		}
 		noteDroppedCredentials(plan, nil, addAgain(scope))
 	}
 	return plan, diffs, nil

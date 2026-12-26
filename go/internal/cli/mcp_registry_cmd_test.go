@@ -409,3 +409,63 @@ func TestMcpUpdateCommandDryRunAndUnknownKey(t *testing.T) {
 		t.Fatalf("code %d", code)
 	}
 }
+
+// Installing again over a server, without giving the values again, keeps them.
+func TestMcpInstallOverAnExistingNameKeepsStoredValues(t *testing.T) {
+	remote := `{"server":{"name":"io.test/h","description":"d","version":"1.0.0","remotes":[
+	 {"type":"streamable-http","url":"https://api.test/mcp","headers":[{"name":"Authorization","isRequired":true}]}]}}`
+	for _, c := range []struct {
+		name, detail, server, key, field, flag string
+	}{
+		{"env", mcpRegistryDetailBody, "io.test/server", "API_KEY", "env", "env"},
+		{"header", remote, "io.test/h", "Authorization", "headers", "header"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := setHome(t)
+			mcpRegistryStub(t, c.detail)
+			short := c.server[strings.LastIndex(c.server, "/")+1:]
+			hub := filepath.Join(home, ".agents", "mcp.json")
+			stored := func() (any, bool) {
+				entry := decodeFile(t, hub).(map[string]any)["mcpServers"].(map[string]any)[short].(map[string]any)
+				values, _ := entry[c.field].(map[string]any)
+				v, ok := values[c.key]
+				return v, ok
+			}
+			install := func(args ...string) string {
+				t.Helper()
+				out, err := runCLI(t, append([]string{"mcp", "install", c.server, "--force", "--json"}, args...)...)
+				if err != nil {
+					t.Fatal(err, out)
+				}
+				return out
+			}
+			install("--"+c.flag, c.key+"=install-secret")
+			out := install("--"+c.flag, c.key+"=")
+			if v, _ := stored(); v != "install-secret" {
+				t.Fatalf("stored %v", v)
+			}
+			if !strings.Contains(out, "stored value kept") || strings.Contains(out, "install-secret") {
+				t.Fatalf("out %s", out)
+			}
+
+			_, err := runCLI(t, "mcp", "add", short, "--command", "x", "--unset-"+c.flag, c.key+"=v")
+			if code, _ := statusOf(t, err); code != ExitUsage {
+				t.Fatalf("a value given to unset: %v", err)
+			}
+			_, err = runCLI(t, "mcp", "install", c.server, "--force", "--"+c.flag, c.key+"=v", "--unset-"+c.flag, c.key)
+			if code, _ := statusOf(t, err); code != ExitUsage {
+				t.Fatalf("set and unset: %v", err)
+			}
+
+			// An optional or declared value is removed only when asked.
+			if c.name == "env" {
+				install("--env", "API_KEY=", "--env", "EXTRA=keep")
+				install("--env", "API_KEY=", "--unset-env", "EXTRA")
+				entry := decodeFile(t, hub).(map[string]any)["mcpServers"].(map[string]any)[short].(map[string]any)
+				if _, ok := entry["env"].(map[string]any)["EXTRA"]; ok {
+					t.Fatalf("EXTRA is still there: %v", entry)
+				}
+			}
+		})
+	}
+}

@@ -140,7 +140,7 @@ func commandSpecs() []commandSpec {
 			path:       "mcp add",
 			summary:    "Add an MCP server to the hub and agent configs. --env KEY=VAL is masked in the plan",
 			mutates:    true,
-			flags:      []string{"--transport", "--command", "--url", "--env", "--header", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--json"},
+			flags:      []string{"--transport", "--command", "--url", "--env", "--header", "--unset-env", "--unset-header", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--json"},
 			schemaFile: "manage-plan.json",
 		},
 		{
@@ -186,7 +186,7 @@ func commandSpecs() []commandSpec {
 			path:       "mcp install",
 			summary:    "Install an MCP server from the official registry. --dry-run still fetches the registry and writes nothing; an existing key needs --force",
 			mutates:    true,
-			flags:      []string{"--version", "--name", "--transport", "--package", "--env", "--header", "--arg", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--force", "--json"},
+			flags:      []string{"--version", "--name", "--transport", "--package", "--env", "--header", "--unset-env", "--unset-header", "--arg", "--enabled", "--scope", "--cwd", "--agents", "--dry-run", "--force", "--json"},
 			schemaFile: "manage-plan.json",
 		},
 		{

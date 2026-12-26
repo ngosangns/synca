@@ -310,6 +310,14 @@ fn label(text: &'static str) -> gpui::Div {
     div().text_sm().font_semibold().child(text)
 }
 
+/// Under the env and header fields: what a name without a value does.
+fn kept_note(color: gpui::Hsla) -> gpui::Div {
+    div()
+        .text_xs()
+        .text_color(color)
+        .child("If this server exists, a blank value keeps the stored one.")
+}
+
 fn skill_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Div {
     const KINDS: [(SkillSourceKind, &str); 4] = [
         (SkillSourceKind::Local, "Local folder"),
@@ -408,6 +416,7 @@ fn mcp_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Di
     let remote = transport != McpTransportKind::Stdio;
     let json = transport == McpTransportKind::Json;
     let entity = cx.entity();
+    let muted = cx.theme().muted_foreground;
     let hinted = |id: &'static str, text: &'static str, hint: &'static str| {
         div().id(id).tooltip(tip(hint)).child(label(text))
     };
@@ -453,12 +462,14 @@ fn mcp_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::Di
                 "Environment (KEY=VALUE per line)",
                 "One KEY=VALUE per line. Values are never shown in plans, logs or the detail pane.",
             ))
+            .child(kept_note(muted))
             .child(Textarea::new(&window.mcp_env_input))
             .child(hinted(
                 "mcp-headers-label",
                 "Headers (NAME=VALUE per line)",
                 "One NAME=VALUE per line, for remote servers that need them. Values are never shown in plans, logs or the detail pane.",
             ))
+            .child(kept_note(muted))
             .child(Textarea::new(&window.mcp_headers_input))
         })
         .child(

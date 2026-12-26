@@ -328,7 +328,7 @@ func printSkillsHelp() {
 func printMcpHelp() {
 	fmt.Print(`USAGE:
   synca mcp list [--scope user|project] [--cwd <dir>] [--json] [--reveal]
-  synca mcp add <name> [--transport --command --url --env KEY=VAL --header NAME=VAL --enabled --scope --cwd --agents --dry-run --json]
+  synca mcp add <name> [--transport --command --url --env KEY=VAL --header NAME=VAL --unset-env KEY --unset-header NAME --enabled --scope --cwd --agents --dry-run --json]
   synca mcp remove <name> [--scope --cwd --agents --keep-hub --yes --dry-run --json]
   synca mcp update [names...] [--version V] [--arg NAME=VAL] [--scope --cwd --agents --dry-run --json]
   synca mcp probe [names...] [--scope --cwd --timeout SECONDS --json]
@@ -337,7 +337,8 @@ func printMcpHelp() {
   synca mcp info <name> [--version V] [--json]
   synca mcp install <name> [--version V] [--name KEY] [--package npm|pypi|oci]
                        [--transport stdio|http|sse] [--env KEY=VAL]...
-                       [--header NAME=VAL]... [--arg NAME=VAL]... [--enabled true|false]
+                       [--header NAME=VAL]... [--unset-env KEY]... [--unset-header NAME]...
+                       [--arg NAME=VAL]... [--enabled true|false]
                        [--scope user|project] [--cwd <dir>] [--agents a,b]
                        [--dry-run] [--force] [--json]
   synca mcp export [--out FILE] [--scope user|project] [--cwd <dir>] [--json]
@@ -594,7 +595,7 @@ func runMcp(args []string) error {
 		return nil
 	case "add":
 		if len(f.pos) < 1 {
-			return failUsage(jsonOut, "usage: synca mcp add <name> [--transport --command --url --env KEY=VAL --header NAME=VAL --enabled --scope --agents --dry-run --cwd]", "see: synca mcp --help")
+			return failUsage(jsonOut, "usage: synca mcp add <name> [--transport --command --url --env KEY=VAL --header NAME=VAL --unset-env KEY --unset-header NAME --enabled --scope --agents --dry-run --cwd]", "see: synca mcp --help")
 		}
 		norm, err := core.McpFromCLI(
 			f.str("transport", "stdio"),
@@ -620,6 +621,9 @@ func runMcp(args []string) error {
 		norm.EnvKeys = keys
 		norm.Headers = headers
 		norm.HeaderKeys = headerKeys
+		if err := setUnset(norm, f); err != nil {
+			return failUsage(jsonOut, err.Error(), "see: synca mcp --help")
+		}
 		filter, err := agentsFilter(f)
 		if err != nil {
 			return asCommandErr(jsonOut, err)
@@ -671,7 +675,7 @@ func mcpAllow(sub string) map[string]bool {
 	case "list":
 		return allow("scope", "cwd", "json", "reveal", "help")
 	case "add":
-		return allow("scope", "cwd", "agents", "transport", "command", "url", "env", "header", "enabled", "dry-run", "json", "help")
+		return allow("scope", "cwd", "agents", "transport", "command", "url", "env", "header", "unset-env", "unset-header", "enabled", "dry-run", "json", "help")
 	case "remove":
 		return allow("scope", "cwd", "agents", "keep-hub", "yes", "dry-run", "json", "help")
 	case "update":
@@ -683,7 +687,7 @@ func mcpAllow(sub string) map[string]bool {
 	case "info":
 		return allow("version", "json", "help")
 	case "install":
-		return allow("version", "name", "transport", "package", "env", "header", "arg", "enabled",
+		return allow("version", "name", "transport", "package", "env", "header", "unset-env", "unset-header", "arg", "enabled",
 			"scope", "cwd", "agents", "dry-run", "force", "json", "help")
 	case "export":
 		return allow("out", "scope", "cwd", "json", "help")
@@ -725,6 +729,31 @@ func parseKeyValuePairs(flag, placeholder string, pairs []string, valid func(str
 		keys = []string{}
 	}
 	return values, keys, nil
+}
+
+// setUnset reads --unset-env and --unset-header: names to remove. A name that
+// is also being set is a contradiction.
+func setUnset(norm *core.McpNormalized, f *flags) error {
+	read := func(flag string, set map[string]string) ([]string, error) {
+		var names []string
+		for _, raw := range f.lists["unset-"+flag] {
+			name := strings.TrimSpace(raw)
+			if name == "" || strings.Contains(name, "=") {
+				return nil, fmt.Errorf("--unset-%s takes a name without a value", flag)
+			}
+			if _, also := set[name]; also {
+				return nil, fmt.Errorf("%s is given to both --%s and --unset-%s", quoteArg(name), flag, flag)
+			}
+			names = append(names, name)
+		}
+		return names, nil
+	}
+	var err error
+	if norm.UnsetEnv, err = read("env", norm.Env); err != nil {
+		return err
+	}
+	norm.UnsetHeaders, err = read("header", norm.Headers)
+	return err
 }
 
 func runSync(args []string) error {

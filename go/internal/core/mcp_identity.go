@@ -310,15 +310,16 @@ func noteDroppedCredentials(plan *ManagePlan, payload *McpNormalized, again func
 		}
 		for _, field := range []string{"env", "environment"} {
 			values, _ := entry[field].(map[string]any)
-			for name := range values {
-				if _, set := norm.Env[name]; !set {
+			for name, old := range values {
+				// A blank sets nothing, so a stored value it stands for is lost.
+				if v, set := norm.Env[name]; !set || (v == "" && old != "") {
 					add(env, a.Server, name)
 				}
 			}
 		}
 		values, _ := entry["headers"].(map[string]any)
-		for name := range values {
-			if _, set := norm.Headers[name]; !set {
+		for name, old := range values {
+			if v, set := norm.Headers[name]; !set || (v == "" && old != "") {
 				add(headers, a.Server, name)
 			}
 		}
