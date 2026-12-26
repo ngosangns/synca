@@ -31,7 +31,7 @@ Every state machine, ordering rule, conservation rule, permission rule and pure 
 | A killed sync or install loses nothing, and reruns finish it | `core/sync.go` | `TestModelKilledSyncLosesNothing` (user and project scope) |
 | Any sequence of install, edit, sync, remove, purge, with killed runs, keeps every user-written skill | `core/manage.go`, `core/sync.go` | `TestModelRandomSkillOperations` |
 | A killed hook sync still owns what it wrote | `core/hooks_sync.go` `ApplyHooksPlan`, `core/hooks_state.go` `hookPending` | TLA+ `HookApply`; `TestCrashedHookSyncStillOwnsWhatItWrote` |
-| Any sequence of hook add, edit, remove, hand edit and sync never doubles or drops an entry | `core/hooks_sync.go` | `TestModelRandomHookOperations`, `hooks_rewritten_test.go` |
+| Any sequence of hook add, edit, remove, hand edit and sync never doubles or drops an entry, also when hooks share a command | `core/hooks_sync.go` | `TestModelRandomHookOperations`, `TestModelHooksSharingACommand`, `hooks_rewritten_test.go` |
 | What a person wrote stays in a backup however often a run writes the file | `core/sync.go` `writeConfigFile`, `core/hooks_state.go` `pruneHookBackups` | TLA+ `BackupRetention`; `TestBackupsKeepTheFileFromBeforeALargeSync` |
 | A killed self-update leaves a command that runs | `updater/layout.go` `rotateIntoPlace` | `TestKilledUpdateLeavesACommandThatRuns` (every step) |
 | The window app is swapped in one step and comes back after a killed update | `updater/window.go`, `updater/swap_darwin.go` | `updater/killed_test.go`, `stages_test.go`, `failure_test.go` (examples) |
@@ -47,7 +47,7 @@ Every state machine, ordering rule, conservation rule, permission rule and pure 
 | `provider clear` removes only MCP servers synca wrote and nobody changed since | `core/mcp_written.go`, `core/manage.go` | `TestModelClearTakesOnlySyncasServers`, `mcp_written_test.go` |
 | `provider clear` keeps skills synca does not own | `core/manage.go` | `risky_test.go` (examples), UAT |
 | Remove without purge keeps the only copy; a failed purge keeps the origin | `core/manage.go` | `TestModelRandomSkillOperations`, `TestRemoveKeepsTheLastCopy`, `TestAFailedPurgeKeepsTheOrigin` |
-| Headers stay with their server (same scheme, host, port) | `core/sync.go` `sameServerOrigin` | `TestHeadersStayWithTheirServer` |
+| A credential does not follow a server that became another one (URL origin; package or program a command runs), and the plan names what is dropped | `core/mcp_identity.go`, writers in `core/sync.go`, `core/mcp_update.go` | `TestSameMcpServer`, `TestPropSameMcpServerURL`, `TestCredentialsDoNotFollowAnotherServer`, `TestMcpUpdateDoesNotTakeCredentialsToANewHost`, `TestHeadersStayWithTheirServer` |
 | A rewrite keeps unknown keys, large integers, file mode and links | `core/sync.go`, `core/hooks_adapter.go` | `FuzzSettingsSplice`, `FuzzParseHooksFile`, `safety_test.go`, `resilience_test.go`, `mode_test.go` |
 | A config that does not parse is not rewritten | `core/sync.go`, `core/lock.go`, `core/hooks_adapter.go` | `resilience_test.go`, `TestLockUnparseableIsLeftAlone`, `TestParseErrorLeavesFileUntouched` |
 
@@ -110,4 +110,6 @@ The crash tests stop the real code at a numbered file system change (`step` in `
 - A backup list keeps the last 20 versions of a config across runs.
 - The Grok writer re-encodes TOML, so comments and key order are lost (the old file is backed up).
 - Hook approval gates writing, not execution. Scripts outside the hook folder are not hashed.
+- Which package a command runs is read from the launchers synca knows (npx, uvx, pipx, uv, docker, script interpreters). A flag it does not know makes any change of that line count as another server. A program that takes its server address as an argument (`mcp-remote`) counts as the same program.
+- Hooks sharing a command whose matcher was also edited by hand cannot be told apart; a lock written by 0.10.0 or older has no matchers.
 - After one killed sync a redundant link can need a second rerun to be cleaned up.

@@ -129,7 +129,7 @@ func TestPlanUpdateMcpRewritesChangedServers(t *testing.T) {
 	detail = `{"server":{"name":"io.test/probe","description":"d","version":"1.1.0","remotes":[
 	 {"type":"streamable-http","url":"https://new.example/mcp",
 	  "headers":[{"name":"Authorization","isRequired":true,"value":"Bearer hidden"}]}]}}`
-	mustWrite(t, hub, `{"mcpServers":{"probe":{"type":"http","url":"https://old.example/mcp","env":{"API_KEY":"sk-existing"},"headers":{"Authorization":"Bearer keep"}}}}`)
+	mustWrite(t, hub, `{"mcpServers":{"probe":{"type":"http","url":"https://new.example/old","env":{"API_KEY":"sk-existing"},"headers":{"Authorization":"Bearer keep"}}}}`)
 	plan, err = PlanUpdateMcp(ScopeUser, home, nil, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)

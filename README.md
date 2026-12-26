@@ -434,7 +434,11 @@ Secrets are masked as `[REDACTED]` before any line is written: `Authorization`/`
 
 Hook scripts live in `~/.agents/hooks/<id>/`. Hook state (trust, lock, backups) lives in `~/.local/state/synca/hooks/`.
 
-Sync symlinks grok, devin, kiro, opencode, claude and cursor at the home that owns the skill. An agent dir that is itself a symlink to that home is left alone. A real skill directory with the same full tree becomes a symlink. A matching copy in the other home is removed. MCP writers translate to each agent's format (JSON, Grok TOML, OpenCode `mcp` key) and preserve existing **env secrets** on the target when the source lacks a key. Hook writers translate event and tool names and edit shared settings files in place. OpenCode user scope is a generated plugin, not a settings edit. Agents that only read `.agents/skills` do not see skills that live in `.synca/local`.
+Sync symlinks grok, devin, kiro, opencode, claude and cursor at the home that owns the skill. An agent dir that is itself a symlink to that home is left alone. A real skill directory with the same full tree becomes a symlink. A matching copy in the other home is removed. MCP writers translate to each agent's format (JSON, Grok TOML, OpenCode `mcp` key) and preserve existing **env and header values** on the target when the source lacks a key and the target is the same server.
+
+`mcp add`, `import` and `update` keep the env and header values a config already has only while the server is the same one: the same URL scheme, host and port, or a command that runs the same package or program (another version or flag is the same). Otherwise the values the new definition does not set are removed, the plan and result notes name them (never their values) and say how to set them again, and the old files are in synca's backups.
+
+Hook writers translate event and tool names and edit shared settings files in place. OpenCode user scope is a generated plugin, not a settings edit. Agents that only read `.agents/skills` do not see skills that live in `.synca/local`.
 
 ### Agent paths
 
