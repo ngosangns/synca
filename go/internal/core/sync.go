@@ -1070,7 +1070,10 @@ func putMcp(path string, agent AgentKind, server string, norm *McpNormalized, me
 	case AgentAgents: // a hub, not an agent's config
 		return write(path, server, norm, merge)
 	}
-	_, before := mcpEntryHashAt(path, agent, server)
+	name, before := mcpEntryHashAt(path, agent, server)
+	if err := dropStaleMcpRecord(path, name, before); err != nil {
+		return err
+	}
 	if err := write(path, server, norm, merge); err != nil {
 		return err
 	}

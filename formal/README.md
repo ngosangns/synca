@@ -44,7 +44,7 @@ Every state machine, ordering rule, conservation rule, permission rule and pure 
 | Rule | Code | Checked by |
 | --- | --- | --- |
 | Syncing twice changes nothing; skip deletes nothing; keep-source and keep-target converge and back up | `core/sync.go` | `TestModelSkillSync*`, `TestModelConflictPolicy*`, `TestModelMcpSync` (both scopes) |
-| `provider clear` removes only MCP servers synca wrote and nobody changed since | `core/mcp_written.go`, `core/manage.go` | `TestModelClearTakesOnlySyncasServers`, `mcp_written_test.go` |
+| `provider clear` removes only MCP servers synca wrote and nobody changed since | `core/mcp_written.go`, `core/manage.go` | `TestModelClearTakesOnlySyncasServers`, `TestAKilledWriteOverTheUsersEntryIsNotCleared`, `TestClearAfterTheKilledAddCIFound`, `mcp_written_test.go` |
 | `provider clear` keeps skills synca does not own | `core/manage.go` | `risky_test.go` (examples), UAT |
 | Remove without purge keeps the only copy; a failed purge keeps the origin | `core/manage.go` | `TestModelRandomSkillOperations`, `TestRemoveKeepsTheLastCopy`, `TestAFailedPurgeKeepsTheOrigin` |
 | A credential does not follow a server that became another one (URL origin; package or program a command runs), and the plan names what is dropped | `core/mcp_identity.go`, writers in `core/sync.go`, `core/mcp_update.go` | `TestSameMcpServer`, `TestPropSameMcpServerURL`, `TestCredentialsDoNotFollowAnotherServer`, `TestMcpUpdateDoesNotTakeCredentialsToANewHost`, `TestHeadersStayWithTheirServer` |
