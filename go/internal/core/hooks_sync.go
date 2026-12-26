@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -162,7 +163,29 @@ func findItem(ev *hooksEvent, hash string) int {
 			return i
 		}
 	}
+	// A program that rewrites its settings may reorder the keys.
+	for i, it := range ev.items {
+		if reorderedHash(it) == hash {
+			return i
+		}
+	}
 	return -1
+}
+
+// reorderedHash is the hash of the group with its keys in the order synca writes
+// them, or "" when it holds anything synca does not write.
+func reorderedHash(raw []byte) string {
+	var group hookGroupJSON
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&group) != nil {
+		return ""
+	}
+	out, err := encodeJSON(group)
+	if err != nil {
+		return ""
+	}
+	return compactHash(out)
 }
 
 func firstCommand(raw []byte) string {
@@ -263,11 +286,23 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 		}
 		switch {
 		case inLock && le.EntryHash == rh.Hash && le.Event == rh.Event:
-			if same >= 0 {
+			mod := findItemByCommand(ev, le.Command)
+			switch {
+			case same >= 0:
 				act.Kind = "skip_hook_same"
-			} else {
+			case mod < 0:
 				write("write_hook")
 				act.Reason = "missing_from_file"
+			case policy == ConflictKeepSource:
+				// Edited by hand: a second copy would run beside it.
+				ev.items[mod] = append([]byte(nil), rh.Group...)
+				edit.lockSet[id] = HookLockEntry{Event: rh.Event, EntryHash: rh.Hash, Command: firstCommand(rh.Group), CreatedEvent: le.CreatedEvent}
+				act.Kind = "update_hook"
+				act.Reason = "keep-source"
+				changed = true
+			default:
+				act.Kind = "conflict_hook"
+				act.Reason = "modified_externally"
 			}
 		case inLock:
 			oldEv := doc.find(le.Event)
@@ -328,6 +363,10 @@ func planSharedFile(plan *HooksPlan, ad hookAdapter, hub *HooksFile, ids []strin
 		act := HookAction{Kind: "remove_hook", Hook: id, Agent: agent, Path: path, Event: le.Event}
 		ev := doc.find(le.Event)
 		switch idx := findItem(ev, le.EntryHash); {
+		case idx < 0 && findItemByCommand(ev, le.Command) >= 0:
+			// Edited by hand since: it is the person's now.
+			act.Kind = "keep_hook"
+			act.Reason = "modified_externally"
 		case idx < 0:
 			act.Reason = "already_absent"
 		case le.Adopted:

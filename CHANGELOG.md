@@ -8,6 +8,8 @@
 - **Fixed:** a project's `skills-lock.json` got a content hash the skills CLI (`npx skills`) does not compute, so the two tools took each other's skills for modified, and `skills update` reinstalled skills that had not changed. synca now uses the algorithm of the lock file's version, and drops a commit the CLI had recorded once it installs other content.
 - **Fixed:** `mcp add` or `mcp import` over a server of the same name with another host, port or scheme kept the old headers, so a token could be sent to another server. Headers are now kept only for the same one.
 - **Fixed:** a debug log held the login of a Git URL written as `https://token@host/…`.
+- **Fixed:** when another program rewrote an agent's settings and only reordered the keys of a synced hook, the next `sync hooks` added a second copy: the hook ran twice, and `hooks remove` left one running. A hook you edited by hand is now reported as `modified_externally` instead of getting a second copy beside it.
+- **Fixed:** `--command 'srv --flag ""'` dropped the quoted empty argument.
 
 ## 0.10.0
 
