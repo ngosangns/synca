@@ -2562,23 +2562,18 @@ fn apply_now(
             scope, dir, name, transport, command, url, env, headers, *enabled, false,
         ),
     };
-    match built {
-        Ok(args) => {
-            let args = engine::with_agents(args, disabled);
-            let result = ns_ui::run_tool("synca", &args);
-            engine::activity_append(
-                log_path,
-                scope_name,
-                &format!("synca {}", args.join(" ")),
-                if result.ok { "ok" } else { "error" },
-                result.code,
-                &result.text(),
-            );
-            if !result.ok {
-                failures += 1;
-            }
-        }
-        Err(error) => return Err(error),
+    let args = engine::with_agents(built?, disabled);
+    let result = ns_ui::run_tool("synca", &args);
+    engine::activity_append(
+        log_path,
+        scope_name,
+        &format!("synca {}", args.join(" ")),
+        if result.ok { "ok" } else { "error" },
+        result.code,
+        &result.text(),
+    );
+    if !result.ok {
+        failures += 1;
     }
     if failures == 0 {
         Ok(format!("Applied: {}", plan.title))

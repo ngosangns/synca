@@ -146,7 +146,8 @@ pub(crate) fn settings_body(
     Settings::new("settings")
         .searchable(false)
         // A narrow window needs the room for the page itself.
-        .sidebar_width(px(if content_w < 420. { 92. } else { 130. }))
+        .sidebar_width(px(if content_w < 420. { 132. } else { 160. }))
+        .sidebar_size_range(px(132.)..px(360.))
         .page(
             SettingPage::new("General")
                 .group(updates)
