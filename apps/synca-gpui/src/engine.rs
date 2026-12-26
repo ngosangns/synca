@@ -423,7 +423,13 @@ fn parse_rfc3339(text: &str) -> Option<i64> {
     let hour: i64 = time.next()?.parse().ok()?;
     let minute: i64 = time.next()?.parse().ok()?;
     let second: i64 = time.next().unwrap_or("0").parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let in_range = (0..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (0..24).contains(&hour)
+        && (0..60).contains(&minute)
+        && (0..=60).contains(&second);
+    if !in_range {
         return None;
     }
     // Days from the civil date (Howard Hinnant's algorithm).
@@ -2975,5 +2981,77 @@ mod tests {
         activity_clear(&path);
         assert!(activity_page(&path, 10).is_empty());
         let _ = fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Activity is a plain file: no value passed with --env, --header or
+        /// --arg, and no login or query of a URL, may reach it.
+        #[test]
+        fn activity_never_keeps_a_credential(
+            flag in prop::sample::select(vec!["--env", "--header", "--arg"]),
+            name in "[A-Z_]{1,8}",
+            secret in "s3cr3t[A-Za-z0-9=+]{0,12}",
+            host in "[a-z]{1,8}\\.test",
+            path in "(/[a-z]{1,6}){0,2}",
+        ) {
+            let args: Vec<String> = [
+                "mcp", "add", "x", flag, &format!("{name}={secret}"),
+                "--url", &format!("https://user:{secret}@{host}{path}?key={secret}"),
+                "--command", &format!("srv --token {secret}"),
+                &format!("https://{secret}@{host}/repo.git"),
+            ].iter().map(|part| part.to_string()).collect();
+            let shown = shown_command(&args);
+            prop_assert!(!shown.contains(&secret), "{shown}");
+            prop_assert!(shown.contains(&host), "{shown}");
+        }
+
+        /// What the CLI printed, or a damaged file, never takes the window down.
+        #[test]
+        fn parsers_accept_any_text(text in any::<String>(), json in "[\\{\\}\\[\\]\":,a-z0-9 \nTZ.+-]{0,60}") {
+            for text in [&text, &json] {
+                let _ = parse_plan(text);
+                let _ = has_actions(text);
+                let _ = failure_message(text);
+                let _ = parse_probe(text);
+                let _ = parse_search(text);
+                let _ = parse_browse(text);
+                let _ = parse_official(text);
+                let _ = parse_info(text);
+                let _ = parse_mcp_registry_list(text);
+                let _ = parse_mcp_registry_info(text);
+                let _ = parse_providers(text);
+                let _ = parse_audit(text);
+                let _ = parse_use(text);
+                let _ = parse_discover(text);
+                let _ = plan_notes(text);
+                let _ = probe_age(text);
+                let _ = shown_url(text);
+                let _ = parse_defaults_list(text);
+                let _ = parse_sidebar_width(Some(text));
+            }
+        }
+
+        /// Ages only grow, and a time in the future reads as now.
+        #[test]
+        fn probe_age_reads_the_cli_timestamp(y in 1970i64..2100, mo in 1u32..13, d in 1u32..29, h in 0u32..24, mi in 0u32..60, s in 0u32..60) {
+            let at = |d: u32| parse_rfc3339(&format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.000Z")).unwrap();
+            prop_assert_eq!(at(d + 1) - at(d), 86_400);
+            prop_assert_eq!(at(d).rem_euclid(86_400), i64::from(h * 3600 + mi * 60 + s));
+        }
+
+        /// A damaged probe cache can hold any number where a date should be.
+        #[test]
+        fn probe_age_survives_any_number(n in any::<i64>(), at in 0usize..6) {
+            let mut part = [2026, 1, 1, 0, 0, 0];
+            part[at] = n;
+            let [y, mo, d, h, mi, s] = part;
+            let _ = probe_age(&format!("{y}-{mo}-{d}T{h}:{mi}:{s}Z"));
+        }
     }
 }

@@ -8140,6 +8140,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "ns-ui",
+ "proptest",
  "serde",
  "serde_json",
 ]

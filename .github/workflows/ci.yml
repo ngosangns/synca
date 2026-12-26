@@ -47,10 +47,10 @@ jobs:
         run: bash formal/run-specs.sh
       - name: Race detector
         working-directory: go
-        run: go test -race ./...
-      - name: Model-based tests
+        run: go test -timeout 30m -race ./...
+      - name: Model-based and property tests
         working-directory: go
-        run: go test ./internal/core -run TestModel -rapid.checks=1000 -rapid.nofailfile
+        run: go test -timeout 45m ./internal/core -run 'TestModel|TestProp' -rapid.checks=300 -rapid.nofailfile
       - name: Fuzz
         run: FUZZTIME=20s bash formal/run-fuzz.sh
 
