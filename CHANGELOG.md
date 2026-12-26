@@ -10,6 +10,7 @@
 - **Fixed:** a debug log held the login of a Git URL written as `https://token@host/…`.
 - **Fixed:** when another program rewrote an agent's settings and only reordered the keys of a synced hook, the next `sync hooks` added a second copy: the hook ran twice, and `hooks remove` left one running. A hook you edited by hand is now reported as `modified_externally` instead of getting a second copy beside it.
 - **Fixed:** `--command 'srv --flag ""'` dropped the quoted empty argument.
+- **Fixed:** `synca update --force` killed while reinstalling the same version could leave no `synca` command.
 
 ## 0.10.0
 
