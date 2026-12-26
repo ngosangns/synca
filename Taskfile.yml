@@ -63,11 +63,16 @@ tasks:
     cmds:
       - ./scripts/release-local.sh
 
-  release:publish:
-    desc: Test, build and publish the GitHub release for the Version const
-    prompt: This creates or updates a public GitHub release. Continue?
+  release:notes:
+    desc: Check the version and print the notes of the next release (no publish)
     cmds:
-      - ./scripts/release-local.sh --publish
+      - ./scripts/release.sh
+
+  release:publish:
+    desc: Release the version in VERSION, command and app (tag, CI build, app build, publish)
+    prompt: This tags main and publishes a public GitHub release. Continue?
+    cmds:
+      - ./scripts/release.sh --publish
 
   dev:build:
     desc: Debug-build the window (Forge when installed, else Cargo)

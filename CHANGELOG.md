@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
+- **Window:** new colours, the same as the other desktop apps, in dark and light.
 - **Fixed:** a command that rewrote one agent config many times (a sync with more than 20 MCP servers) could drop the file you had from the backups. synca now backs up what you wrote, not its own half-finished versions.
 - **Fixed:** a `sync hooks` killed after writing an agent's settings took its own hook for yours on the next run, so `hooks remove` left the command running.
 - **Fixed:** a downloaded skill could hold a symlink that looked like it stayed inside the skill folder and reached a file outside it. Such links are no longer copied.
@@ -16,7 +17,6 @@
 - **Fixed:** a `skills remove --purge` that could not delete every copy forgot where the skill came from.
 - **Fixed:** killing `synca update` while it replaced `Synca.app` could leave you without the app. The two versions now change places in one step, and an app left aside by an earlier kill is put back.
 - **Fixed:** `synca update` downloads at most the size GitHub announces (and never over 1 GiB), so a bad server cannot fill the disk.
-- **Window:** new colours, the same as the other desktop apps, in dark and light.
 - **Window, fixed:** after switching between User and a workspace, a slow list could show the other scope's entries, and Remove would act on the scope you did not see. A list or plan now belongs to one scope and is dropped when you leave it.
 - **Window, fixed:** when the list changed under a selection, the selection stayed on the row number and moved to other skills. It now follows the skills you picked, and removing several lists their names first.
 - **Window, fixed:** Activity kept env values, headers and logins of `mcp add` in plain text. They are masked and the log file is private. Lines written by older versions stay until you clear Activity.
