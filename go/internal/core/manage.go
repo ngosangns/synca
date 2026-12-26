@@ -162,7 +162,7 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 		if origin != nil {
 			entry := *origin
 			if filepath.Base(lock) == projectLockName {
-				hash, err := ComputeFolderHash(sourceDir)
+				hash, err := ComputeFolderHash(sourceDir, projectLockVersion(lock))
 				if err != nil {
 					return nil, err
 				}

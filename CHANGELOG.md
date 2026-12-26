@@ -5,6 +5,9 @@
 - **Fixed:** your own skill lock (`~/.agents/.skill-lock.json`) keeps the login of a Git URL so that the skill can be updated, and other accounts on the computer could read it. It is now private; one written by an older version is closed the next time synca reads it.
 - **Fixed:** `mcp remove` deletes only what its plan showed. A server that another program changed in between is kept, and you are told to run it again.
 - **Fixed:** the hidden folder a killed `synca update` left in `~/Applications` is removed by a later update, after a day.
+- **Fixed:** a project's `skills-lock.json` got a content hash the skills CLI (`npx skills`) does not compute, so the two tools took each other's skills for modified, and `skills update` reinstalled skills that had not changed. synca now uses the algorithm of the lock file's version, and drops a commit the CLI had recorded once it installs other content.
+- **Fixed:** `mcp add` or `mcp import` over a server of the same name with another host, port or scheme kept the old headers, so a token could be sent to another server. Headers are now kept only for the same one.
+- **Fixed:** a debug log held the login of a Git URL written as `https://token@host/…`.
 
 ## 0.10.0
 

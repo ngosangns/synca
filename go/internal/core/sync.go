@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/ngosangns/synca/go/internal/logx"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1100,11 +1101,26 @@ func mergeEnv(obj map[string]any, existing any) {
 	}
 }
 
+// sameServerOrigin is false when both entries name a URL and they are not the
+// same scheme, host and port: a header is usually a credential for one server.
+func sameServerOrigin(next, old map[string]any) bool {
+	a, b := urlFrom(next), urlFrom(old)
+	if a == nil || b == nil {
+		return true
+	}
+	ua, ea := url.Parse(*a)
+	ub, eb := url.Parse(*b)
+	if ea != nil || eb != nil || ua.Host == "" || ub.Host == "" {
+		return *a == *b
+	}
+	return ua.Scheme == ub.Scheme && strings.EqualFold(ua.Host, ub.Host)
+}
+
 // mergeHeaders preserves header values already in a config, so a sync that
 // only knows header names from another agent never drops a secret.
 func mergeHeaders(obj map[string]any, existing any) {
 	old, ok := existing.(map[string]any)
-	if !ok {
+	if !ok || !sameServerOrigin(obj, old) {
 		return
 	}
 	oldHeaders, ok := old["headers"].(map[string]any)
@@ -1384,7 +1400,7 @@ func writeGrokToml(path, server string, norm *McpNormalized, merge bool) error {
 	// The new values win; merge only keeps keys the new definition lacks.
 	for key, values := range map[string]map[string]string{"env": norm.Env, "headers": norm.Headers} {
 		out := map[string]any{}
-		if prev, ok := old[key].(map[string]any); ok && merge {
+		if prev, ok := old[key].(map[string]any); ok && merge && (key == "env" || sameServerOrigin(tbl, old)) {
 			for k, v := range prev {
 				out[k] = v
 			}
