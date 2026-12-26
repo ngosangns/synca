@@ -41,6 +41,7 @@ class Fake:
         self.mcp_version = "1.0.0"
         self.broken = set()  # registry names that answer 500
         self.requests = []
+        self.delay = 0  # seconds before every answer, for a slow network
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -52,6 +53,7 @@ class Fake:
                 query = {k: v[0] for k, v in parse_qs(url.query).items()}
                 auth = self.headers.get("Authorization", "")
                 fake.requests.append(url.path)
+                time.sleep(fake.delay)
                 status, body, headers = fake.route(unquote(url.path), query, auth)
                 raw = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)

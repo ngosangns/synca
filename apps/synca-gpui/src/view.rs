@@ -92,32 +92,48 @@ pub(crate) fn tip(
 
 impl SyncaWindow {
     /// The messages a failure left behind. Each stays until it is closed, and
-    /// takes its own room above the page instead of covering it.
-    pub(crate) fn failure_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// takes its own room above the page instead of covering it. In a short window
+    /// the strip scrolls before it takes the list's room.
+    pub(crate) fn failure_strip(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.failures.is_empty() {
             return None;
         }
         let entity = cx.entity();
+        let height = f32::from(window.viewport_size().height);
         Some(
             v_flex()
                 .id("failures")
                 .flex_shrink_0()
                 .w_full()
-                .max_h(px(160.))
+                .max_h(px((height * 0.16).clamp(64., 160.)))
                 .overflow_y_scroll()
                 .gap_1()
                 .p_1()
-                .children(self.failures.iter().enumerate().map(|(index, message)| {
-                    let entity = entity.clone();
-                    Alert::error(("failure", index), message.clone()).on_close(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            if index < this.failures.len() {
-                                this.failures.remove(index);
-                                cx.notify();
-                            }
-                        });
-                    })
-                }))
+                // Newest first: the strip is capped, and what just failed
+                // must not be the part that is scrolled away.
+                .children(
+                    self.failures
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(index, message)| {
+                            let entity = entity.clone();
+                            Alert::error(("failure", index), message.clone()).on_close(
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        if index < this.failures.len() {
+                                            this.failures.remove(index);
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            )
+                        }),
+                )
                 .into_any_element(),
         )
     }
@@ -211,7 +227,7 @@ fn open_dialog(kind: Dialog, entity: gpui::Entity<SyncaWindow>, window: &mut Win
             Dialog::Plan => dialog
                 .title("Plan")
                 .w(px((width - 32.).min(560.)))
-                .child(panes::plan_body(this, cx)),
+                .child(panes::plan_body(this, window, cx)),
             Dialog::Ask => {
                 let Some(ask) = this.ask.clone() else {
                     return dialog;
@@ -326,7 +342,7 @@ impl Render for SyncaWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .font_family(cx.theme().font_family.clone())
-            .children(self.failure_strip(cx))
+            .children(self.failure_strip(window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -494,12 +510,12 @@ impl SyncaWindow {
                             move |index: &usize, _, cx| {
                                 let index = *index;
                                 entity.update(cx, |this, cx| {
-                                    this.scope = if index == 0 {
+                                    let scope = if index == 0 {
                                         Scope::User
                                     } else {
                                         Scope::Project
                                     };
-                                    this.reload(cx);
+                                    this.show_place(scope, this.active_project.clone(), cx);
                                 });
                             }
                         }),
@@ -529,7 +545,10 @@ impl SyncaWindow {
                         cx.listener(|this, key: &SidebarKey, _, cx| this.on_list_key(*key, cx)),
                     )),
             )
-            .child(commands(cx))
+            .child(commands(
+                width >= 400. && f32::from(window.viewport_size().height) < 600.,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -602,12 +621,8 @@ impl SyncaWindow {
                                     })
                                     .on_click(move |_, window, cx| {
                                         select.update(cx, |this, cx| {
-                                            this.active_project = Some(pick.clone());
-                                            engine::save_projects(
-                                                &this.projects,
-                                                this.active_project.as_deref(),
-                                            );
-                                            this.reload(cx);
+                                            engine::save_projects(&this.projects, Some(&pick));
+                                            this.show_place(this.scope, Some(pick.clone()), cx);
                                         });
                                         popover.update(cx, |state, cx| state.dismiss(window, cx));
                                     }),
@@ -1053,13 +1068,9 @@ fn row_menu(
 }
 
 /// The footer commands, one full-width button each, so every name stays whole.
-fn commands(cx: &mut Context<SyncaWindow>) -> gpui::Div {
-    v_flex()
-        .flex_shrink_0()
-        .w_full()
-        .p_1()
-        .border_t_1()
-        .border_color(cx.theme().border)
+/// `beside` puts Maintenance next to the rest, for a short window with the width.
+fn commands(beside: bool, cx: &mut Context<SyncaWindow>) -> gpui::Div {
+    let main = v_flex()
         .child(command(
             "install",
             IconName::Download,
@@ -1083,7 +1094,8 @@ fn commands(cx: &mut Context<SyncaWindow>) -> gpui::Div {
             "Confirm, then sync every skill and MCP server to the enabled agents",
             false,
             cx.listener(|this, _, _, cx| this.ask_sync_all(cx)),
-        ))
+        ));
+    let maintenance = v_flex()
         .child(command_caption("Maintenance", cx))
         .child(command(
             "check-updates",
@@ -1108,7 +1120,24 @@ fn commands(cx: &mut Context<SyncaWindow>) -> gpui::Div {
             "Reinstall the skills the lock file records (preview first)",
             false,
             cx.listener(|this, _, _, cx| this.plan_restore(cx)),
-        ))
+        ));
+    let column = |group: gpui::Div| {
+        if beside {
+            group.flex_1().min_w_0()
+        } else {
+            group.w_full()
+        }
+    };
+    div()
+        .flex()
+        .when(!beside, |footer| footer.flex_col())
+        .flex_shrink_0()
+        .w_full()
+        .p_1()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(column(main))
+        .child(column(maintenance))
 }
 
 fn command_caption(text: &'static str, cx: &App) -> gpui::Div {
