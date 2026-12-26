@@ -782,6 +782,8 @@ struct SyncaWindow {
     _field_subs: Vec<Subscription>,
     ask: Option<Ask>,
     pending: Option<Pending>,
+    /// A plan is being applied; Apply is off until it ends.
+    applying: bool,
     /// Light appearance instead of dark; saved in defaults.
     light: bool,
     version: String,
@@ -975,6 +977,7 @@ impl SyncaWindow {
             ask: None,
             light: engine::read_flag("synca.light"),
             pending: None,
+            applying: false,
             version: String::new(),
             update_text: String::new(),
             update_url: String::new(),
@@ -1267,9 +1270,10 @@ impl SyncaWindow {
         let dir = self.dir().map(str::to_string);
         let disabled = self.disabled.clone();
         cx.spawn(async move |this, cx| {
-            let (entries, errors) = cx
+            let (entries, mut errors) = cx
                 .background_spawn(async move { load_entries(scope, dir.as_deref(), &disabled) })
                 .await;
+            errors.dedup();
             this.update(cx, |this, cx| {
                 let skills = entries
                     .iter()
@@ -1282,7 +1286,7 @@ impl SyncaWindow {
                     "Load failed".into()
                 };
                 if !errors.is_empty() {
-                    this.toast(errors.join("\n"), cx);
+                    this.fail(errors.join("\n"), cx);
                 }
                 this.entries = entries;
                 this.entries_gen = this.entries_gen.wrapping_add(1);
@@ -1616,11 +1620,12 @@ impl SyncaWindow {
         if let Err(error) = engine::scope_args(self.scope, self.dir())
             && args.iter().any(|arg| arg == "--scope")
         {
-            self.toast(error, cx);
+            self.fail(error, cx);
             return;
         }
         self.busy = true;
         cx.notify();
+        let asked = (self.scope, self.dir().map(str::to_string));
         let scope = self.scope_name().to_string();
         let display = format!("synca {}", args.join(" "));
         let path = engine::activity_path();
@@ -1660,7 +1665,15 @@ impl SyncaWindow {
                             };
                             this.fail(message, cx);
                         }
-                        if ok || partial {
+                        let moved = asked.0 != this.scope || asked.1.as_deref() != this.dir();
+                        if (ok || partial) && moved {
+                            // Apply runs in the scope now on screen, which is
+                            // not the one this plan describes.
+                            this.fail(
+                                "The scope changed while the plan was being made. Preview it again.",
+                                cx,
+                            );
+                        } else if ok || partial {
                             let (chips, conflicts) = engine::parse_plan(&text);
                             this.plan = Some(PlanView {
                                 title,
@@ -1727,7 +1740,7 @@ impl SyncaWindow {
                     After::Plan(title, Apply::Sync { target, key }),
                 );
             }
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
@@ -1748,7 +1761,7 @@ impl SyncaWindow {
                     After::Plan(title, Apply::Update(names)),
                 );
             }
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
@@ -1769,7 +1782,7 @@ impl SyncaWindow {
                     After::Plan(title, Apply::UpdateMcp(names)),
                 );
             }
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
@@ -1782,7 +1795,7 @@ impl SyncaWindow {
                 cx,
                 After::Plan("restore from lock".into(), Apply::Restore),
             ),
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
@@ -1839,7 +1852,7 @@ impl SyncaWindow {
             match Self::json_skill_source(&raw) {
                 Ok(source) => source,
                 Err(error) => {
-                    self.toast(error, cx);
+                    self.fail(error, cx);
                     return;
                 }
             }
@@ -1847,7 +1860,7 @@ impl SyncaWindow {
             raw
         };
         if source.is_empty() {
-            self.toast("Enter a skill source or JSON descriptor.", cx);
+            self.fail("Enter a skill source or JSON descriptor.", cx);
             return;
         }
         self.onboarding = None;
@@ -1858,7 +1871,7 @@ impl SyncaWindow {
                 cx,
                 After::Plan(format!("install skill · {source}"), Apply::Install(source)),
             ),
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
@@ -1866,26 +1879,26 @@ impl SyncaWindow {
         if self.mcp_transport_kind == McpTransportKind::Json
             && let Err(error) = Self::apply_json_mcp_fields(self)
         {
-            self.toast(error, cx);
+            self.fail(error, cx);
             return;
         }
 
         let name = self.mcp_name.trim().to_string();
         if name.is_empty() {
-            self.toast("Enter an MCP name or JSON config with a name.", cx);
+            self.fail("Enter an MCP name or JSON config with a name.", cx);
             return;
         }
         let env = match parse_key_lines("Environment", &self.mcp_env) {
             Ok(pairs) => pairs,
             Err(error) => {
-                self.toast(error, cx);
+                self.fail(error, cx);
                 return;
             }
         };
         let headers = match parse_key_lines("Headers", &self.mcp_headers) {
             Ok(pairs) => pairs,
             Err(error) => {
-                self.toast(error, cx);
+                self.fail(error, cx);
                 return;
             }
         };
@@ -1893,16 +1906,16 @@ impl SyncaWindow {
         let url = self.mcp_url.trim();
         match self.mcp_transport_kind {
             McpTransportKind::Stdio if command.is_empty() => {
-                self.toast("A stdio server needs a command.", cx);
+                self.fail("A stdio server needs a command.", cx);
                 return;
             }
             McpTransportKind::Http | McpTransportKind::Sse => {
                 if url.is_empty() {
-                    self.toast("An http or sse server needs a URL.", cx);
+                    self.fail("An http or sse server needs a URL.", cx);
                     return;
                 }
                 if !url.starts_with("http://") && !url.starts_with("https://") {
-                    self.toast("The URL must start with http:// or https://.", cx);
+                    self.fail("The URL must start with http:// or https://.", cx);
                     return;
                 }
             }
@@ -1938,17 +1951,22 @@ impl SyncaWindow {
                     After::Plan(format!("add mcp · {name}"), apply),
                 );
             }
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
     fn apply_plan(&mut self, cx: &mut Context<Self>) {
+        // A second click would run the same commands again beside the first.
+        if self.applying {
+            return;
+        }
         let Some(plan) = self.plan.clone() else {
             return;
         };
         let scope = self.scope;
         let dir = self.dir().map(str::to_string);
         let disabled = self.disabled.clone();
+        self.applying = true;
         self.busy = true;
         cx.notify();
         let log_path = engine::activity_path();
@@ -1967,10 +1985,14 @@ impl SyncaWindow {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.applying = false;
                 this.busy = false;
                 this.route = Route::List;
                 this.load_activity();
-                this.toast(message, cx);
+                match message {
+                    Ok(message) => this.note(message, cx),
+                    Err(message) => this.fail(message, cx),
+                }
                 this.reload(cx);
             })
             .ok();
@@ -2030,7 +2052,7 @@ impl SyncaWindow {
                     match command {
                         Ok(args) => commands.push(args),
                         Err(error) => {
-                            self.toast(error, cx);
+                            self.fail(error, cx);
                             return;
                         }
                     }
@@ -2043,7 +2065,7 @@ impl SyncaWindow {
                     match engine::sync_apply(self.scope, self.dir(), target, Some(key)) {
                         Ok(args) => commands.push(engine::with_agents(args, &self.disabled)),
                         Err(error) => {
-                            self.toast(error, cx);
+                            self.fail(error, cx);
                             return;
                         }
                     }
@@ -2058,7 +2080,7 @@ impl SyncaWindow {
                         cx,
                         After::Reload,
                     ),
-                    Err(error) => self.toast(error, cx),
+                    Err(error) => self.fail(error, cx),
                 }
             }
             Pending::ClearProvider(id) => self.clear_provider(id, cx),
@@ -2139,7 +2161,7 @@ impl SyncaWindow {
     fn clear_provider(&mut self, id: String, cx: &mut Context<Self>) {
         match engine::clear_provider(self.scope, self.dir(), &id) {
             Ok(args) => self.run(args, "ok", cx, After::Reload),
-            Err(error) => self.toast(error, cx),
+            Err(error) => self.fail(error, cx),
         }
     }
 
@@ -2497,7 +2519,7 @@ fn apply_now(
     plan: &PlanView,
     log_path: &std::path::Path,
     scope_name: &str,
-) -> String {
+) -> Result<String, String> {
     let mut failures = 0;
     for conflict in &plan.conflicts {
         if conflict.policy == Policy::Skip {
@@ -2556,12 +2578,12 @@ fn apply_now(
                 failures += 1;
             }
         }
-        Err(error) => return error,
+        Err(error) => return Err(error),
     }
     if failures == 0 {
-        format!("Applied: {}", plan.title)
+        Ok(format!("Applied: {}", plan.title))
     } else {
-        format!("{failures} step(s) failed — see Activity")
+        Err(format!("{failures} step(s) failed — see Activity"))
     }
 }
 
@@ -3555,6 +3577,9 @@ fn load_entries(
 /// The toast line for a list call that failed or printed something that is not JSON.
 fn list_failure(what: &str, result: &ns_ui::ToolResult) -> String {
     let text = result.text();
+    if text.starts_with("could not run ") {
+        return "Failed to run the synca CLI. Install it, then press Reload.".into();
+    }
     let detail = if text.trim().is_empty() {
         "no output".to_string()
     } else {
@@ -3773,6 +3798,10 @@ fn main() {
 const DEV_COMMANDS: &[&str] = &[
     "install",
     "close",
+    "preview",
+    "apply",
+    "ask",
+    "confirm",
     "key",
     "drag",
     "tab",
@@ -4099,6 +4128,28 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
             "\"local\", \"remote\", or \"skills-sh\". Default local.",
         ),
         ns_ui::DevCommand::new("close", "Close the Install dialog.", true),
+        ns_ui::DevCommand::new(
+            "preview",
+            "Press Preview on the Skill or MCP form of the open Install dialog. A dry run.",
+            true,
+        )
+        .arg("source", "string", false, "Skill form only: what to type as the source first."),
+        ns_ui::DevCommand::new(
+            "apply",
+            "Press Apply on the open plan. Runs the CLI and changes agent files.",
+            true,
+        ),
+        ns_ui::DevCommand::new(
+            "ask",
+            "Open the confirmation a destructive action waits on. Nothing runs until \"confirm\".",
+            true,
+        )
+        .arg("name", "string", true, "\"remove\" (the selection) or \"sync-all\"."),
+        ns_ui::DevCommand::new(
+            "confirm",
+            "Press the confirm button of the open question. Runs the CLI and changes agent files.",
+            true,
+        ),
         ns_ui::DevCommand::new("key", "Queue one keystroke for the next frame.", true).arg(
             "key",
             "string",
@@ -4382,6 +4433,50 @@ impl ns_ui::DevControl for SyncaWindow {
                     };
                 cx.notify();
                 Ok(serde_json::json!({ "dialog": "install", "tab": "skill" }))
+            }
+            "preview" => {
+                match self.onboarding {
+                    Some(InstallTab::Skill) => {
+                        if let Some(source) = request.get("source").and_then(|value| value.as_str())
+                        {
+                            self.set_field(Field::Source, source, cx);
+                        }
+                        self.preview_install(cx);
+                    }
+                    Some(InstallTab::Mcp) => self.preview_mcp(cx),
+                    _ => return Err("no Skill or MCP form is open".into()),
+                }
+                Ok(serde_json::json!({ "previewed": true }))
+            }
+            "apply" => {
+                if self.route != Route::Plan || self.plan.is_none() {
+                    return Err("no plan is open".into());
+                }
+                // Twice, as a double click does: the second must do nothing.
+                self.apply_plan(cx);
+                self.apply_plan(cx);
+                Ok(serde_json::json!({ "applied": true }))
+            }
+            "ask" => {
+                match request.get("name").and_then(|value| value.as_str()) {
+                    Some("remove") => {
+                        let entry = self.selected.and_then(|index| self.entries.get(index));
+                        let Some(kind) = entry.map(|entry| entry.kind) else {
+                            return Err("nothing is selected".into());
+                        };
+                        self.ask_remove(self.target_keys(kind), kind, cx);
+                    }
+                    Some("sync-all") => self.ask_sync_all(cx),
+                    _ => return Err("ask needs name=remove or name=sync-all".into()),
+                }
+                Ok(serde_json::json!({ "title": self.ask.as_ref().map(|ask| ask.title.clone()) }))
+            }
+            "confirm" => {
+                if self.ask.is_none() {
+                    return Err("no question is open".into());
+                }
+                self.confirm(cx);
+                Ok(serde_json::json!({ "confirmed": true }))
             }
             "close" => {
                 let closed = self.onboarding.take();

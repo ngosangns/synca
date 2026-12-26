@@ -115,6 +115,12 @@ pub(crate) fn page(
                 "No workspace selected",
                 Some("Pick or add a workspace folder to list its skills and MCP servers."),
             )
+        } else if window.entries.is_empty() && window.status == "Load failed" {
+            empty(
+                IconName::Inbox,
+                "Could not load",
+                Some("Fix the problem shown above, then press Reload."),
+            )
         } else if window.entries.is_empty() {
             empty(
                 IconName::Inbox,

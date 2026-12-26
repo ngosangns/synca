@@ -107,17 +107,27 @@ impl SyncaWindow {
                 .overflow_y_scroll()
                 .gap_1()
                 .p_1()
-                .children(self.failures.iter().enumerate().map(|(index, message)| {
-                    let entity = entity.clone();
-                    Alert::error(("failure", index), message.clone()).on_close(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            if index < this.failures.len() {
-                                this.failures.remove(index);
-                                cx.notify();
-                            }
-                        });
-                    })
-                }))
+                // Newest first: the strip is capped, and what just failed
+                // must not be the part that is scrolled away.
+                .children(
+                    self.failures
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(index, message)| {
+                            let entity = entity.clone();
+                            Alert::error(("failure", index), message.clone()).on_close(
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        if index < this.failures.len() {
+                                            this.failures.remove(index);
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            )
+                        }),
+                )
                 .into_any_element(),
         )
     }

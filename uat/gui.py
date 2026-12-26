@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -97,6 +98,58 @@ class Window:
 
 def settled(state):
     return not state["busy"]
+
+
+VIETNAMESE = "Tóm tắt tài liệu tiếng Việt: giữ đủ dấu ữ ợ ẫ đ Đ, câu dài để xem chữ có bị cắt không."
+LONG = "mot-ten-ky-nang-that-dai-de-xem-cot-ten-co-bi-tran-ra-ngoai-khong"
+
+
+def other_homes(app, box, env, out, window, fake, binary, invocations):
+    """A first run with nothing installed, and a full one with Vietnamese and long names."""
+    for kind in ("empty", "full"):
+        other = harness.Sandbox("gui-" + kind, binary, fake, out, invocations)
+        short = Path(tempfile.mkdtemp(prefix="sg-", dir="/tmp"))
+        cli = other.path(".local/bin/synca")
+        cli.parent.mkdir(parents=True)
+        shutil.copy2(binary, cli)
+        if kind == "full":
+            body = "# Hướng dẫn\n\n" + "\n\n".join([VIETNAMESE] * 20)
+            for name in ["tiếng-việt", LONG] + ["skill-%02d" % i for i in range(60)]:
+                other.run("skills", "install", str(other.skill("src", name, body, VIETNAMESE)))
+            for i in range(20):
+                other.run("mcp", "add", "may-chu-%02d" % i, "--command", "/bin/echo", "--env", "GHI_CHU=xin chào")
+        screen = Window(app, other, {**other.env, "TMPDIR": str(short), "NS_DEVTOOLS": "1", "NS_DEV_QUIET": "1"}, out)
+        screen.shots, screen.steps = window.shots, window.steps
+        try:
+            expected = 82 if kind == "full" else 0
+            screen.wait(kind + " list", lambda s: s["entries"] == expected and settled(s), 90)
+            for light in (False, True):
+                screen.do("theme", light=light)
+                for width in (360, 768, 1280):
+                    screen.do("resize", width=width, height=720)
+                    time.sleep(0.4)
+                    name = "%s-%d-%s" % (kind, width, "light" if light else "dark")
+                    screen.shot(name)
+                    if kind == "full":
+                        screen.do("select", index=1)
+                        time.sleep(0.4)
+                        screen.shot(name + "-detail")
+                        screen.do("select", index=0)
+                        screen.do("panel", name="settings")
+                        screen.wait("providers", lambda s: s["providers"]["status"] == "ready")
+                        screen.shot(name + "-settings")
+                        screen.do("panel", name="closed")
+                        screen.do("select", index=0, back=True)
+                    else:
+                        screen.do("install", source="local")
+                        time.sleep(0.3)
+                        screen.shot(name + "-install")
+                        screen.do("close")
+        finally:
+            window.used |= screen.used
+            screen.close()
+            other.cleanup()
+            shutil.rmtree(short, ignore_errors=True)
 
 
 def seed(box):
@@ -284,7 +337,131 @@ def flows(window, box, fake):
     window.wait("user", lambda s: s["scope"] == "user" and s["entries"] == listed and settled(s))
     window.do("fail")
     window.shot("cli-failure-toast")
-    window.do("perf", label="uat", frames=30)
+    apply_flows(window, box, fake)
+    window.do("perf", label="uat", frames=30)  # last: it redraws over the state for a while
+
+
+def apply_flows(window, box, fake):
+    """What changes files: apply a plan, remove, sync all, and what goes wrong."""
+    check = box.check
+
+    def idle(what):
+        time.sleep(0.5)
+        return window.wait(what, settled)
+
+    def activity():
+        return "".join(f.read_text() for f in box.home.rglob("command-log.jsonl") if f.is_file())
+
+    def preview(command, **fields):
+        window.do(command, **fields)
+        return window.wait(command + " plan", lambda s: s.get("plan") and s["screen"].endswith("plan")
+                           and settled(s))
+
+    # Apply a plan: the files change, once, even on a double click.
+    window.do("select", index=0, back=True)
+    fake.rev, fake.mcp_version = 3, "3.0.0"
+    preview("mcp-update", name="all")
+    ran = activity().count("mcp update")
+    window.do("apply")
+    idle("the applied mcp update")
+    check("mcp.example.test/3.0.0" in box.read(".claude.json"), "Apply did not update the MCP server")
+    real = activity().count("mcp update") - ran
+    check(real == 1, "a double click on Apply ran %d commands" % real)
+    window.shot("applied")
+
+    # A failed Apply stays on screen as a failure.
+    fake.mcp_version = "4.0.0"
+    preview("mcp-update", name="all")
+    failed = window.do("state")["failures"]
+    fake.broken.add("io.uat/web")
+    window.do("apply")
+    state = idle("the failed apply")
+    fake.broken.clear()
+    window.shot("apply-failed")
+    check(state["failures"] > failed, "a failed Apply was reported as success")
+
+    # Remove asks first; Escape changes nothing; confirming deletes everywhere.
+    entries = window.do("state")["entries"]
+    for index in range(entries):
+        window.do("select", index=index)
+        if window.do("state")["selection"]["key"] == "demo":
+            break
+    snapshot = box.snapshot()
+    window.do("ask", name="remove")
+    time.sleep(0.3)
+    window.shot("ask-remove")
+    window.do("key", key="escape")
+    time.sleep(0.5)
+    check(not window.send("confirm")["ok"], "Escape left the question open")
+    check(box.path(".claude/skills/demo/SKILL.md").exists(), "a cancelled remove removed")
+    window.do("ask", name="remove")
+    window.do("confirm")
+    state = window.wait("removal", lambda s: s["entries"] == entries - 1 and settled(s))
+    check(not box.path(".claude/skills/demo").exists(), "the removed skill is still linked")
+
+    # Sync all writes the hub copy to an agent that lost it, and leaves an edit alone.
+    box.path(".claude/skills/pdf").unlink()
+    edited = box.read(".claude/skills/drifted/SKILL.md")
+    window.do("ask", name="sync-all")
+    time.sleep(0.3)
+    window.shot("ask-sync-all")
+    window.do("confirm")
+    idle("sync all")
+    check(box.path(".claude/skills/pdf/SKILL.md").exists(), "Sync all did not restore the link")
+    check(box.read(".claude/skills/drifted/SKILL.md") == edited, "Sync all overwrote an edited skill")
+    window.shot("synced-all")
+
+    # Wrong input stays on screen as a failure, not as a success notice.
+    # Keyboard only: open the dialog and settings, and leave each again.
+    for key, screen in (("cmd-3", "registry"), ("cmd-,", "settings")):
+        if screen == "registry":  # cmd-1..4 switch tabs inside the open dialog
+            window.do("install", source="local")
+            time.sleep(0.5)
+        window.do("key", key=key)
+        window.wait(key, lambda s: screen in s["screen"])
+        window.shot("keyboard-%s" % screen)
+        window.do("key", key="escape" if screen == "registry" else "cmd-,")
+        window.wait(key + " closed", lambda s: screen not in s["screen"])
+
+    before = window.do("state")["failures"]
+    window.do("mcp", transport="http", name="bad", url="ftp://nope")
+    window.do("preview")
+    time.sleep(0.3)
+    state = window.do("state")
+    check(state["failures"] > before, "a wrong URL was reported as success")
+    check(state.get("plan") is None or not state["screen"].endswith("plan"), "a wrong URL made a plan")
+    window.shot("mcp-wrong-url")
+    window.do("close")
+
+    # First install from a folder, preview then Apply, with a Vietnamese description.
+    source = box.skill("Dự án của tôi", "ghi-chu", "Xin chào.", VIETNAMESE)
+    window.do("install", source="local")
+    preview("preview", source=str(source))
+    check(not box.path(".claude/skills/ghi-chu").exists(), "a preview installed the skill")
+    window.shot("install-preview")
+    window.do("apply")
+    window.wait("installed", lambda s: s["entries"] > 0 and settled(s)
+                and box.path(".claude/skills/ghi-chu/SKILL.md").exists())
+    window.do("close")
+    idle("after install")
+
+    before = window.do("state")["failures"]
+
+    # The scope changes while the plan is being made: that plan must not be
+    # offered, because Apply would write to the other scope.
+    fake.delay = 2
+    window.do("updates", name="check")
+    window.do("scope", name="workspace")
+    fake.delay, slow = 2, time.time()
+    while time.time() - slow < 12 and window.do("state")["failures"] == before:
+        time.sleep(0.2)
+    fake.delay = 0
+    window.shot("scope-changed-during-preview")
+    state = window.do("state")
+    check(not state["screen"].endswith("plan"), "a plan made for another scope is offered for Apply")
+    check(state["failures"] > before, "a plan made for another scope was not refused")
+    window.do("scope", name="user")
+    window.wait("user again", lambda s: s["scope"] == "user" and s["entries"] > 0 and settled(s))
 
 
 def main():
@@ -323,8 +500,9 @@ def main():
         flows(window, box, fake)
         check_secrets = json.dumps(window.do("state"))
         box.check(harness.CANARY not in check_secrets, "state holds a secret")
+        other_homes(app, box, env, out, window, fake, binary, [])
     except Exception as failure:
-        errors.append("%s: %s" % (type(failure).__name__, failure))
+        errors.append("%s: %s %s" % (type(failure).__name__, failure, traceback.format_exc()[-700:]))
         if window:
             try:
                 window.shot("failure")
@@ -344,6 +522,7 @@ def main():
             time.sleep(2)
             state = window2.wait("a settled window", settled)
             box.check(state["entries"] == 0, "no entries without the CLI")
+            box.check(state["failures"] == 1, "a missing CLI is not one clear failure")
             window2.shot("cli-missing")
             window.shots, window.used = window2.shots, window.used | window2.used
         except harness.Failure as failure:
