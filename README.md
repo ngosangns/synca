@@ -95,7 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/ngosangns/synca/main/install.sh | b
 
 ```bash
 synca                 # print help (same as synca help)
-synca --version       # synca 0.8.0
+synca --version       # synca 0.11.0
 ```
 
 ```text
