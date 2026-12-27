@@ -138,8 +138,7 @@ pub(crate) fn page(
         // selection; a repaint reuses them.
         let key = (window.entries_gen, index);
         if window.skill_files.key != key {
-            let paths = window.entries[index].paths.clone();
-            window.skill_files = SkillFilesCache::collect(&paths, key);
+            window.skill_files = window.skill_files_for(index);
             window.fill_tree(cx);
         }
     }

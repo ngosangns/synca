@@ -15,8 +15,7 @@ mod registry;
 mod view;
 
 use engine::{Conflict, Policy, Scope, Target, format_tokens};
-use std::collections::BTreeSet;
-#[cfg(test)]
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -713,7 +712,10 @@ struct SyncaWindow {
     /// Bumped for every query change so only the latest debounce fires.
     query_job: u64,
     /// The skill tree and default preview for the current selection.
-    skill_files: SkillFilesCache,
+    skill_files: Rc<SkillFilesCache>,
+    /// Selected skills already collected this inventory generation, so moving
+    /// back to one reuses its tree and preview instead of reading disk again.
+    skill_files_cache: HashMap<(u64, usize), Rc<SkillFilesCache>>,
     /// Plan output with ANSI codes stripped, cleared when a plan loads.
     plan_clean: Option<SharedString>,
     /// Update output with ANSI codes stripped, cleared when it changes.
@@ -931,7 +933,8 @@ impl SyncaWindow {
             probed_gen: 0,
             probe_failures: ProbeFailures::new(),
             query_job: 0,
-            skill_files: SkillFilesCache::empty(),
+            skill_files: Rc::new(SkillFilesCache::empty()),
+            skill_files_cache: HashMap::new(),
             plan_clean: None,
             update_clean: None,
             selected: None,
@@ -1269,6 +1272,24 @@ impl SyncaWindow {
         }
     }
 
+    /// The collected tree and preview for one entry, cached per inventory
+    /// generation so revisiting a skill does not read the folder again.
+    fn skill_files_for(&mut self, index: usize) -> Rc<SkillFilesCache> {
+        let key = (self.entries_gen, index);
+        if let Some(files) = self.skill_files_cache.get(&key) {
+            return files.clone();
+        }
+        self.skill_files_cache
+            .retain(|(generation, _), _| *generation == self.entries_gen);
+        let paths = self.entries[index].paths.clone();
+        let files = Rc::new(SkillFilesCache::collect(&paths, key));
+        if self.skill_files_cache.len() >= 64 {
+            self.skill_files_cache.clear();
+        }
+        self.skill_files_cache.insert(key, files.clone());
+        files
+    }
+
     /// Puts the collected skill folder into the file tree.
     fn fill_tree(&mut self, cx: &mut Context<Self>) {
         let files = &self.skill_files;
@@ -1276,6 +1297,13 @@ impl SyncaWindow {
         let open = chosen_file(&root, &self.file_path, &files.items);
         let folders = open_folders(&root, &open, &files.items);
         let nodes = tree_nodes(&files.items, &folders);
+        // The default file and preview were already read while collecting the
+        // folder. Recording them first keeps the tree observer from reading
+        // the same file again.
+        if self.file_path.is_empty() && !files.default_open.is_empty() {
+            self.file_path = files.default_open.clone();
+            self.file_preview = files.default_preview.clone();
+        }
         self.tree.update(cx, |tree, cx| {
             tree.set_items(nodes, cx);
             let at = tree.index_of(&SharedString::from(open));
