@@ -98,8 +98,50 @@ func TestForceReinstallsTheSameVersion(t *testing.T) {
 	if got, _ := os.ReadFile(link); string(got) != "new" {
 		t.Errorf("link reads %q", got)
 	}
-	if got, _ := os.ReadFile(exe + ".previous"); string(got) != "old" {
-		t.Errorf("the replaced file is not kept: %q", got)
+	if _, err := os.Lstat(exe + ".previous"); !os.IsNotExist(err) {
+		t.Errorf("the replaced file is still kept: %v", err)
+	}
+}
+
+// A failed start leaves the old install and any backup it still has together.
+func TestAFailedStartKeepsThePreviousFile(t *testing.T) {
+	home, exe, link := install(t)
+	previous := exe + ".previous"
+	if err := os.WriteFile(previous, []byte("older"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transport := hookTransport{latest: releaseWith("1.1.0"), download: write("new")}
+	smoke := func(string) (string, error) { return "", errors.New("smoke test failed (exit 1)") }
+	code, said := runUpdate(home, exe, transport, smoke)
+	if code != 1 || !strings.Contains(said, "smoke test failed") {
+		t.Fatalf("code %d, said %q", code, said)
+	}
+	if got, err := os.ReadFile(previous); err != nil || string(got) != "older" {
+		t.Fatalf("previous file changed or gone: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(link); err != nil || string(got) != "old" {
+		t.Fatalf("command reads %q, %v", got, err)
+	}
+}
+
+// A successful update removes the backups an earlier rotation left beside the
+// command.
+func TestASuccessfulUpdateRemovesLeftoverPreviousFiles(t *testing.T) {
+	home, exe, _ := install(t)
+	previous := exe + ".previous"
+	if err := os.WriteFile(previous, []byte("older"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transport := hookTransport{latest: releaseWith("1.1.0"), download: write("new")}
+	code, said := runUpdate(home, exe, transport, func(string) (string, error) { return "1.1.0", nil })
+	if code != 0 {
+		t.Fatalf("code %d, said %q", code, said)
+	}
+	if _, err := os.Lstat(previous); !os.IsNotExist(err) {
+		t.Fatalf("previous file left behind: %v", err)
+	}
+	if got, _ := os.ReadFile(layoutFromHome(home).versioned("1.1.0")); string(got) != "new" {
+		t.Fatalf("installed %q", got)
 	}
 }
 

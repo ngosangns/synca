@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 - **Fixed:** `provider clear` could delete a server that had replaced one of yours, when a command had been killed while writing it: an old record of what synca once wrote there matched again. synca now drops an out-of-date record before it writes, so in doubt the server is kept.
 - **Fixed:** resolving a skill conflict now links every agent under the skill's name in one run, also an agent that had it only under another folder name. A link left behind by a killed sync no longer keeps the other version alive, and of two store folders that claim one name the one named for the skill counts as the store's copy, so which version is kept no longer depends on the order folders are read in.
@@ -9,6 +9,7 @@
 - **Fixed:** two hooks with the same command (one script for two tools) are no longer mistaken for each other. A missing one was reported as hand-edited and not written back, or `keep-source` overwrote the other. The hook lock now records each entry's matcher.
 - **Fixed:** your own skill lock (`~/.agents/.skill-lock.json`) keeps the login of a Git URL so that the skill can be updated, and other accounts on the computer could read it. It is now private; one written by an older version is closed the next time synca reads it.
 - **Fixed:** `mcp remove` deletes only what its plan showed. A server that another program changed in between is kept, and you are told to run it again.
+- **Fixed:** `mcp probe` of a server that exits or hangs up at once waited 15 seconds and then showed a misleading error. It now reports the failure at once.
 - **Fixed:** the hidden folder a killed `synca update` left in `~/Applications` is removed by a later update, after a day.
 - **Fixed:** a project's `skills-lock.json` got a content hash the skills CLI (`npx skills`) does not compute, so the two tools took each other's skills for modified, and `skills update` reinstalled skills that had not changed. synca now uses the algorithm of the lock file's version, and drops a commit the CLI had recorded once it installs other content.
 - **Fixed:** `mcp add` or `mcp import` over a server of the same name with another host, port or scheme kept the old headers, so a token could be sent to another server. Headers are now kept only for the same one.
@@ -16,6 +17,8 @@
 - **Fixed:** when another program rewrote an agent's settings and only reordered the keys of a synced hook, the next `sync hooks` added a second copy: the hook ran twice, and `hooks remove` left one running. A hook you edited by hand is now reported as `modified_externally` instead of getting a second copy beside it.
 - **Fixed:** `--command 'srv --flag ""'` dropped the quoted empty argument.
 - **Fixed:** `synca update --force` killed while reinstalling the same version could leave no `synca` command.
+- **Fixed:** `synca update` left `.previous` copies of the command behind after a successful reinstall. They are removed once the new version has started and the link is swapped, and kept if it fails to start so the old file can be put back.
+- **Fixed:** `mcp update --version X` without a server name applied X to every server installed from the registry. A version now needs exactly one server name.
 - **Window, fixed:** an MCP check made in January or February showed "just now" however old it was.
 - **Window, fixed:** importing pasted MCP JSON changed an apostrophe in the command or an argument into other characters.
 - **Window, fixed:** importing pasted MCP JSON dropped numbers and booleans in `args`, `env` and `headers`.
