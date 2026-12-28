@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- **Window, faster:** moving between skills no longer reads each skill folder from disk again. The file tree and default preview are kept for the current list and reused when you return to a skill, and opening a skill reads its default file once instead of twice.
+
 ## 0.11.0
 
 - **Fixed:** `provider clear` could delete a server that had replaced one of yours, when a command had been killed while writing it: an old record of what synca once wrote there matched again. synca now drops an out-of-date record before it writes, so in doubt the server is kept.
