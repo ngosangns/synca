@@ -32,7 +32,7 @@ pub(crate) fn check_for_updates(this: &mut SyncaWindow, cx: &mut Context<SyncaWi
 fn ask_install_update(this: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) {
     this.ask_for(
         "Install the synca update?",
-        "This replaces the synca binary on this machine.",
+        "This replaces the synca binary there.",
         "Install",
         Pending::InstallUpdate,
         cx,
@@ -106,7 +106,7 @@ pub(crate) fn settings_body(
     let (url, ready, busy) = (window.update_url.clone(), window.update_ready, window.busy);
     let update = entity.clone();
     let updates = SettingGroup::new()
-        .title("Updates")
+        .title(format!("Updates{}", on_machine(window.machine.as_ref())))
         .item(SettingItem::render(move |_, _, cx| {
             v_flex()
                 .w_full()
@@ -326,6 +326,8 @@ fn skill_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::
         (SkillSourceKind::Json, "JSON"),
     ];
     let kind = window.skill_source_kind;
+    // The folder is on the machine the window works on; Finder shows this Mac.
+    let here = window.machine.is_none();
     let entity = cx.entity();
     v_flex()
         .gap_2()
@@ -374,7 +376,7 @@ fn skill_form(window: &mut SyncaWindow, cx: &mut Context<SyncaWindow>) -> gpui::
                         .label("Preview install")
                         .on_click(cx.listener(|this, _, _, cx| this.preview_install(cx))),
                 )
-                .when(kind == SkillSourceKind::Local, |row| {
+                .when(kind == SkillSourceKind::Local && here, |row| {
                     row.child(
                         Button::new("browse-skill")
                             .outline()

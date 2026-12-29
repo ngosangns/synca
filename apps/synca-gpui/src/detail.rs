@@ -138,7 +138,7 @@ pub(crate) fn page(
         // selection; a repaint reuses them.
         let key = (window.entries_gen, index);
         if window.skill_files.key != key {
-            window.skill_files = window.skill_files_for(index);
+            window.skill_files = window.skill_files_for(index, cx);
             window.fill_tree(cx);
         }
     }
@@ -251,7 +251,7 @@ pub(crate) fn page(
             None,
             entry.tokens.map(|_| tokens_tip(entry)),
         ));
-    let agents = agents_box(entry, cx);
+    let agents = agents_box(entry, window.machine.is_none(), cx);
     let facts = if layout.agents_beside {
         h_flex()
             .w_full()
@@ -283,7 +283,7 @@ pub(crate) fn page(
     if let Some(section) = server_box(index, entry, cx) {
         body = body.child(section);
     }
-    if skill && window.skill_files.root.is_some() {
+    if skill && (window.skill_files.root.is_some() || window.machine.is_some()) {
         body = body.child(
             v_flex()
                 .w_full()
@@ -417,17 +417,21 @@ fn actions(entry: &Entry, cx: &mut Context<SyncaWindow>) -> gpui::Div {
 
 /// The per-agent menu copies or reveals that agent's path. Removing one agent
 /// stays on the CLI. The app's Remove deletes the whole entry.
-fn agent_menu(menu: PopupMenu, path: &str) -> PopupMenu {
+fn agent_menu(menu: PopupMenu, path: &str, here: bool) -> PopupMenu {
     let copy = path.to_string();
     let reveal = path.to_string();
-    menu.item(
+    let menu = menu.item(
         PopupMenuItem::new("Copy path")
             .icon(IconName::Copy)
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
             }),
-    )
-    .item(
+    );
+    // Finder only shows this Mac's files.
+    if !here {
+        return menu;
+    }
+    menu.item(
         PopupMenuItem::new("Reveal in Finder")
             .icon(IconName::FolderOpen)
             .on_click(move |_, _, _| ns_ui::reveal(&reveal)),
@@ -437,7 +441,7 @@ fn agent_menu(menu: PopupMenu, path: &str) -> PopupMenu {
 /// Agents the entry is installed for: the count in the title, one button each.
 /// A status mark says synced, drifted or unknown; a click or a right click
 /// opens the per-agent actions.
-fn agents_box(entry: &Entry, cx: &mut Context<SyncaWindow>) -> GroupBox {
+fn agents_box(entry: &Entry, here: bool, cx: &mut Context<SyncaWindow>) -> GroupBox {
     let mut tags = h_flex().flex_wrap().gap_2();
     if entry.links.is_empty() {
         tags = tags.child(
@@ -466,7 +470,7 @@ fn agents_box(entry: &Entry, cx: &mut Context<SyncaWindow>) -> GroupBox {
         tags = tags.child(
             div()
                 .id(("agent", index))
-                .context_menu(move |menu, _, _| agent_menu(menu, &right))
+                .context_menu(move |menu, _, _| agent_menu(menu, &right, here))
                 .child(
                     Button::new(("agent-menu", index))
                         .outline()
@@ -475,7 +479,7 @@ fn agents_box(entry: &Entry, cx: &mut Context<SyncaWindow>) -> GroupBox {
                         .label(link.agent.clone())
                         .dropdown_caret(true)
                         .tooltip(format!("{hint}. Actions for {}", link.agent))
-                        .dropdown_menu(move |menu, _, _| agent_menu(menu, &path)),
+                        .dropdown_menu(move |menu, _, _| agent_menu(menu, &path, here)),
                 ),
         );
     }
@@ -556,6 +560,8 @@ fn files(
         "Select a file".to_string()
     } else if open == files.default_open {
         files.default_preview.clone()
+    } else if window.machine.is_some() {
+        LOADING.to_string()
     } else {
         read_preview(&open)
     };
@@ -575,7 +581,9 @@ fn files(
         .border_color(cx.theme().border)
         .p_1()
         .child(if files.items.is_empty() {
-            div().p_2().text_sm().child("No files").into_any_element()
+            let waiting = window.machine.is_some() && files.root.is_none();
+            let text = if waiting { LOADING } else { "No files" };
+            div().p_2().text_sm().child(text).into_any_element()
         } else {
             tree(&window.tree, |index, entry, selected, _, _| {
                 let item = entry.item();
@@ -629,7 +637,7 @@ fn files(
                         .text_color(cx.theme().muted_foreground)
                         .child(label),
                 )
-                .when(!reveal.is_empty(), |row| {
+                .when(!reveal.is_empty() && window.machine.is_none(), |row| {
                     row.child(
                         Button::new("file-reveal")
                             .ghost()

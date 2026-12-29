@@ -12,6 +12,9 @@ mod panes;
 mod perf;
 mod providers;
 mod registry;
+mod remote;
+#[cfg(test)]
+mod remote_tests;
 mod view;
 
 use engine::{Conflict, Policy, Scope, Target, format_tokens};
@@ -31,7 +34,8 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_kit::component::tree::{TreeItem as Node, TreeState};
 use ns_ui::{
-    SIDEBAR_INSET, SIDEBAR_ROW_H, SIDEBAR_SECTION_H, SidebarKey, sidebar_reveal, sidebar_step,
+    Machine, SIDEBAR_INSET, SIDEBAR_ROW_H, SIDEBAR_SECTION_H, SidebarKey, on_machine,
+    sidebar_reveal, sidebar_step,
 };
 use serde::Deserialize;
 
@@ -676,6 +680,15 @@ impl SkillFilesCache {
         if let Some(dir) = root.as_deref() {
             collect_tree(std::path::Path::new(dir), 0, &mut items);
         }
+        Self::with(key, root, items, read_preview)
+    }
+
+    fn with(
+        key: (u64, usize),
+        root: Option<String>,
+        items: Vec<TreeItem>,
+        read: impl Fn(&str) -> String,
+    ) -> Self {
         let default_open = root
             .as_deref()
             .map(|dir| chosen_file(dir, "", &items))
@@ -683,7 +696,7 @@ impl SkillFilesCache {
         let default_preview = if default_open.is_empty() {
             String::new()
         } else {
-            read_preview(&default_open)
+            read(&default_open)
         };
         Self {
             key,
@@ -696,6 +709,9 @@ impl SkillFilesCache {
 }
 
 struct SyncaWindow {
+    /// The machine this window works on, for its whole life. None is this Mac.
+    machine: Option<Machine>,
+    machines: Entity<ns_ui::MachinePicker>,
     entries: Vec<Entry>,
     /// Bumped every time `entries` is replaced, so the caches notice.
     entries_gen: u64,
@@ -825,11 +841,25 @@ struct SyncaWindow {
     sidebar_width: f32,
     /// Bumped for every width change so only the latest save fires.
     sidebar_job: u64,
+    /// Commands that can change files and still run. Another machine waits.
+    changing: usize,
 }
 
 impl SyncaWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (projects, active_project) = engine::projects();
+        Self::new_on(None, window, cx)
+    }
+
+    fn new_on(machine: Option<Machine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let picker = ns_ui::MachinePicker::new(remote::REMOTE, machine.clone(), window, {
+            move |machine, window, cx| {
+                if this.update(cx, Self::may_leave).unwrap_or(false) {
+                    remote::open_machine(machine, window, cx);
+                }
+            }
+        });
+        let (projects, active_project) = engine::projects(machine.as_ref());
         let line = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
@@ -917,7 +947,12 @@ impl SyncaWindow {
                 return;
             };
             if path != this.file_path {
-                this.file_preview = read_preview(&path);
+                if let Some(machine) = this.machine.clone() {
+                    this.file_preview = LOADING.into();
+                    this.read_remote_file(machine, path.clone(), cx);
+                } else {
+                    this.file_preview = read_preview(&path);
+                }
                 this.file_path = path;
                 this.file_scroll = ScrollHandle::new();
                 cx.notify();
@@ -925,6 +960,7 @@ impl SyncaWindow {
         });
         let (split, _split_sub) = Self::new_split(cx);
         let mut window_state = Self {
+            machines: cx.new(|_| picker),
             entries: Vec::new(),
             entries_gen: 0,
             inventory: InventoryCache::default(),
@@ -945,8 +981,8 @@ impl SyncaWindow {
             scope: Scope::User,
             projects,
             active_project,
-            disabled: engine::disabled_providers(),
-            enabled: engine::enabled_providers(),
+            disabled: engine::disabled_providers(machine.as_ref()),
+            enabled: engine::enabled_providers(machine.as_ref()),
             activity: Vec::new(),
             activity_limit: 40,
             activity_open: None,
@@ -1013,16 +1049,19 @@ impl SyncaWindow {
             providers_input,
             sidebar_width: engine::sidebar_width(),
             sidebar_job: 0,
+            changing: 0,
+            machine,
         };
         ns_ui::set_light(window_state.light);
         ns_ui::apply_kit_theme(window_state.light, cx);
         window_state.reload(cx);
         window_state.load_activity();
         window_state.install_menus(cx);
+        let asked = window_state.machine.clone();
         cx.spawn(async move |this, cx| {
             let version = cx
-                .background_spawn(async {
-                    let result = ns_ui::run_tool("synca", &["--version".into()]);
+                .background_spawn(async move {
+                    let result = ns_ui::run_tool_on(asked.as_ref(), "synca", &["--version".into()]);
                     // A missing or failing CLI must not put its error text in the status bar.
                     if result.ok {
                         result
@@ -1045,6 +1084,73 @@ impl SyncaWindow {
         })
         .detach();
         window_state
+    }
+
+    /// Another machine may open unless a command that changes files runs: its
+    /// result would have nowhere to go.
+    fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.changing > 0 {
+            self.fail("Wait for the running command, then switch.", cx);
+        }
+        self.changing == 0
+    }
+
+    /// Fills the preview when the file is still the one on screen.
+    fn read_remote_file(&mut self, machine: Machine, path: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let text = cx
+                .background_spawn(async move { remote::preview(&machine, &file) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.file_path == path {
+                    this.file_preview = text;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Collects a skill's folder there. It is shown once it arrived, if that
+    /// skill is still open.
+    fn read_remote_files(
+        &mut self,
+        machine: Machine,
+        paths: Vec<String>,
+        key: (u64, usize),
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_spawn(async move {
+                    let (root, items) = remote::tree(&machine, &paths)?;
+                    Ok::<_, String>(SkillFilesCache::with(key, root, items, |path| {
+                        remote::preview(&machine, path)
+                    }))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match files {
+                    Ok(files) => {
+                        let files = Rc::new(files);
+                        this.skill_files_cache.insert(key, files.clone());
+                        if this.skill_files.key == key {
+                            this.skill_files = files;
+                            this.fill_tree(cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.skill_files_cache.remove(&key);
+                        this.fail(error, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn dir(&self) -> Option<&str> {
@@ -1083,6 +1189,20 @@ impl SyncaWindow {
             self.refresh_inventory();
         }
         self.reload(cx);
+    }
+
+    /// The scope as the activity log names it.
+    fn scope_log(&self) -> String {
+        format!("{}{}", self.scope_name(), on_machine(self.machine.as_ref()))
+    }
+
+    /// `~` is this Mac's home, so another machine's path stays whole.
+    fn shown_path(&self, path: &str) -> String {
+        if self.machine.is_some() {
+            path.to_string()
+        } else {
+            ns_ui::display_path(path)
+        }
     }
 
     fn scope_name(&self) -> &'static str {
@@ -1263,7 +1383,7 @@ impl SyncaWindow {
         if active.as_deref() == Some(path) {
             active = self.projects.first().cloned();
         }
-        engine::save_projects(&self.projects, active.as_deref());
+        engine::save_projects(self.machine.as_ref(), &self.projects, active.as_deref());
         if self.scope == Scope::Project {
             self.show_place(self.scope, active, cx);
         } else {
@@ -1274,7 +1394,7 @@ impl SyncaWindow {
 
     /// The collected tree and preview for one entry, cached per inventory
     /// generation so revisiting a skill does not read the folder again.
-    fn skill_files_for(&mut self, index: usize) -> Rc<SkillFilesCache> {
+    fn skill_files_for(&mut self, index: usize, cx: &mut Context<Self>) -> Rc<SkillFilesCache> {
         let key = (self.entries_gen, index);
         if let Some(files) = self.skill_files_cache.get(&key) {
             return files.clone();
@@ -1282,7 +1402,16 @@ impl SyncaWindow {
         self.skill_files_cache
             .retain(|(generation, _), _| *generation == self.entries_gen);
         let paths = self.entries[index].paths.clone();
-        let files = Rc::new(SkillFilesCache::collect(&paths, key));
+        let files = Rc::new(match self.machine.clone() {
+            None => SkillFilesCache::collect(&paths, key),
+            Some(machine) => {
+                self.read_remote_files(machine, paths, key, cx);
+                SkillFilesCache {
+                    key,
+                    ..SkillFilesCache::empty()
+                }
+            }
+        });
         if self.skill_files_cache.len() >= 64 {
             self.skill_files_cache.clear();
         }
@@ -1350,10 +1479,13 @@ impl SyncaWindow {
         cx.notify();
         let scope = self.scope;
         let dir = self.dir().map(str::to_string);
+        let machine = self.machine.clone();
         let disabled = self.disabled.clone();
         cx.spawn(async move |this, cx| {
             let (entries, mut errors) = cx
-                .background_spawn(async move { load_entries(scope, dir.as_deref(), &disabled) })
+                .background_spawn(async move {
+                    load_entries(machine.as_ref(), scope, dir.as_deref(), &disabled)
+                })
                 .await;
             errors.dedup();
             this.update(cx, |this, cx| {
@@ -1395,6 +1527,10 @@ impl SyncaWindow {
             return;
         }
         self.probed_gen = self.entries_gen;
+        // A probe starts the servers. On another machine only a click does.
+        if self.machine.is_some() {
+            return;
+        }
         let keys = auto_probe_keys(&self.entries);
         if !keys.is_empty() {
             self.probe_mcp(keys, false, cx);
@@ -1419,9 +1555,12 @@ impl SyncaWindow {
         self.busy = true;
         cx.notify();
         let place = format!("{} {}", self.scope_name(), self.dir().unwrap_or_default());
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { ns_ui::run_tool("synca", &args) })
+                .background_spawn(
+                    async move { ns_ui::run_tool_on(machine.as_ref(), "synca", &args) },
+                )
                 .await;
             this.update(cx, |this, cx| {
                 this.busy = false;
@@ -1628,7 +1767,8 @@ impl SyncaWindow {
     /// The listener is registered on `App` so a click in the menu bar still
     /// reaches this window when no text field is focused.
     fn install_menus(&self, cx: &mut Context<Self>) {
-        let entity = cx.entity();
+        // Weak: picking a machine replaces this view, and these listeners stay.
+        let entity = cx.weak_entity();
         cx.bind_keys([
             KeyBinding::new("cmd-alt-l", ToggleActivity, None),
             KeyBinding::new("cmd-,", ToggleSettings, None),
@@ -1640,30 +1780,40 @@ impl SyncaWindow {
         let app: &mut App = cx;
         let activity = entity.clone();
         app.on_action(move |_: &ToggleActivity, app| {
-            activity.update(app, |this, cx| this.toggle_activity(cx));
+            activity
+                .update(app, |this, cx| this.toggle_activity(cx))
+                .ok();
         });
         let skill_tab = entity.clone();
         app.on_action(move |_: &InstallSkillTab, app| {
-            skill_tab.update(app, |this, cx| this.pick_install_tab(InstallTab::Skill, cx));
+            skill_tab
+                .update(app, |this, cx| this.pick_install_tab(InstallTab::Skill, cx))
+                .ok();
         });
         let mcp_tab = entity.clone();
         app.on_action(move |_: &InstallMcpTab, app| {
-            mcp_tab.update(app, |this, cx| this.pick_install_tab(InstallTab::Mcp, cx));
+            mcp_tab
+                .update(app, |this, cx| this.pick_install_tab(InstallTab::Mcp, cx))
+                .ok();
         });
         let registry_tab = entity.clone();
         app.on_action(move |_: &InstallRegistryTab, app| {
-            registry_tab.update(app, |this, cx| {
-                this.pick_install_tab(InstallTab::Registry, cx)
-            });
+            registry_tab
+                .update(app, |this, cx| {
+                    this.pick_install_tab(InstallTab::Registry, cx)
+                })
+                .ok();
         });
         let mcp_registry_tab = entity.clone();
         app.on_action(move |_: &InstallMcpRegistryTab, app| {
-            mcp_registry_tab.update(app, |this, cx| {
-                this.pick_install_tab(InstallTab::McpRegistry, cx)
-            });
+            mcp_registry_tab
+                .update(app, |this, cx| {
+                    this.pick_install_tab(InstallTab::McpRegistry, cx)
+                })
+                .ok();
         });
         app.on_action(move |_: &ToggleSettings, app| {
-            entity.update(app, |this, cx| this.toggle_settings(cx));
+            entity.update(app, |this, cx| this.toggle_settings(cx)).ok();
         });
         self.publish_menus(cx);
     }
@@ -1706,14 +1856,20 @@ impl SyncaWindow {
             return;
         }
         self.busy = true;
+        // A dry run changes nothing.
+        let changes = usize::from(!matches!(after, After::Plan(..)));
+        self.changing += changes;
         cx.notify();
         let asked = self.place();
-        let scope = self.scope_name().to_string();
+        let scope = self.scope_log();
         let display = engine::shown_command(&args);
         let path = engine::activity_path();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { ns_ui::run_tool("synca", &args) })
+                .background_spawn(
+                    async move { ns_ui::run_tool_on(machine.as_ref(), "synca", &args) },
+                )
                 .await;
             let status = if result.ok { kind } else { "error" };
             engine::activity_append(&path, &scope, &display, status, result.code, &result.text());
@@ -1721,6 +1877,7 @@ impl SyncaWindow {
             let ok = result.ok;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                this.changing -= changes;
                 this.load_activity();
                 match after {
                     After::Reload => {
@@ -2053,10 +2210,12 @@ impl SyncaWindow {
             disabled,
         } = plan.place.clone();
         self.applying = true;
+        self.changing += 1;
         self.busy = true;
         cx.notify();
         let log_path = engine::activity_path();
-        let scope_name = self.scope_name().to_string();
+        let scope_name = self.scope_log();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let message = cx
                 .background_spawn(async move {
@@ -2067,11 +2226,13 @@ impl SyncaWindow {
                         &plan,
                         &log_path,
                         &scope_name,
+                        machine.as_ref(),
                     )
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.applying = false;
+                this.changing -= 1;
                 this.busy = false;
                 this.route = Route::List;
                 this.load_activity();
@@ -2198,17 +2359,20 @@ impl SyncaWindow {
         }
         self.busy = true;
         cx.notify();
-        let scope = self.scope_name().to_string();
+        let scope = self.scope_log();
         let path = engine::activity_path();
+        let machine = self.machine.clone();
+        self.changing += 1;
         cx.spawn(async move |this, cx| {
             let (ok, total, failure) = cx
                 .background_spawn(async move {
                     let total = commands.len();
                     let mut ok = 0;
                     let mut failure = None;
+                    let machine = machine.as_ref();
                     for args in commands {
                         let display = engine::shown_command(&args);
-                        let result = ns_ui::run_tool("synca", &args);
+                        let result = ns_ui::run_tool_on(machine, "synca", &args);
                         let status = if result.ok { "ok" } else { "error" };
                         engine::activity_append(
                             &path,
@@ -2230,6 +2394,7 @@ impl SyncaWindow {
                 .await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                this.changing -= 1;
                 this.route = Route::List;
                 this.load_activity();
                 let score = format!("{ok}/{total} {done}");
@@ -2259,8 +2424,15 @@ impl SyncaWindow {
         pending: Pending,
         cx: &mut Context<Self>,
     ) {
+        // Every question names the machine it is about. The activity log is here.
+        let title = match title.strip_suffix('?') {
+            Some(question) if !matches!(pending, Pending::ClearActivity) => {
+                format!("{question}{}?", on_machine(self.machine.as_ref()))
+            }
+            _ => title.to_string(),
+        };
         self.ask = Some(Ask {
-            title: title.into(),
+            title,
             message: message.into(),
             confirm: confirm.into(),
         });
@@ -2279,11 +2451,29 @@ impl SyncaWindow {
         cx.notify();
     }
 
+    /// Adds a typed folder once the other machine says it is there.
+    fn add_remote_project(&mut self, typed: String, cx: &mut Context<Self>) {
+        let Some(machine) = self.machine.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move { remote::folder(&machine, &typed) })
+                .await;
+            this.update(cx, |this, cx| match found {
+                Ok(path) => this.add_project(path, cx),
+                Err(error) => this.fail(error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn add_project(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.projects.iter().any(|item| item == &path) {
             self.projects.push(path.clone());
         }
-        engine::save_projects(&self.projects, Some(&path));
+        engine::save_projects(self.machine.as_ref(), &self.projects, Some(&path));
         if self.scope == Scope::Project {
             self.show_place(self.scope, Some(path), cx);
         } else {
@@ -2646,6 +2836,7 @@ fn apply_now(
     plan: &PlanView,
     log_path: &std::path::Path,
     scope_name: &str,
+    machine: Option<&Machine>,
 ) -> Result<String, String> {
     let mut failures = 0;
     for conflict in &plan.conflicts {
@@ -2657,7 +2848,7 @@ fn apply_now(
             continue;
         };
         let args = engine::with_agents(args, disabled);
-        let result = ns_ui::run_tool("synca", &args);
+        let result = ns_ui::run_tool_on(machine, "synca", &args);
         engine::activity_append(
             log_path,
             scope_name,
@@ -2690,7 +2881,7 @@ fn apply_now(
         ),
     };
     let args = engine::with_agents(built?, disabled);
-    let result = ns_ui::run_tool("synca", &args);
+    let result = ns_ui::run_tool_on(machine, "synca", &args);
     engine::activity_append(
         log_path,
         scope_name,
@@ -3002,6 +3193,9 @@ fn wheel_stays(offset: f32, max: f32, delta: f32) -> bool {
     }
 }
 
+/// Shown until a file of another machine arrives.
+const LOADING: &str = "Loading…";
+
 fn read_preview(path: &str) -> String {
     let Ok(meta) = std::fs::metadata(path) else {
         return "Cannot read this path.".into();
@@ -3028,10 +3222,15 @@ fn read_preview(path: &str) -> String {
     let Ok(bytes) = std::fs::read(path) else {
         return "Cannot read this file.".into();
     };
+    shown_text(&bytes)
+}
+
+/// The part of a file the preview shows.
+fn shown_text(bytes: &[u8]) -> String {
     if bytes.contains(&0) {
         return format!("Binary file, {} bytes.", bytes.len());
     }
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
     // `truncate` panics unless the index is a char boundary. A multibyte
     // character (Vietnamese, an em dash) that straddles byte 8000 used to abort
     // the window on every repaint of that skill.
@@ -3420,14 +3619,12 @@ fn agent_links(
     (links, hub_path, hub_hash.map(|_| synced))
 }
 
-fn skill_tokens(hub: Option<&str>, links: &[AgentLink]) -> Option<usize> {
+/// The `SKILL.md` a skill's size is taken from.
+fn skill_main(hub: Option<&str>, links: &[AgentLink]) -> Option<String> {
     let dir = hub
         .filter(|dir| !dir.is_empty())
         .or_else(|| links.first().map(|link| link.path.as_str()))?;
-    let bytes = std::fs::metadata(std::path::Path::new(dir).join("SKILL.md"))
-        .ok()?
-        .len();
-    Some(bytes as usize / 4)
+    Some(format!("{}/SKILL.md", dir.trim_end_matches('/')))
 }
 
 fn mcp_tokens(normalized: Option<&serde_json::Value>) -> Option<usize> {
@@ -3587,6 +3784,7 @@ fn entry_sync_tip(entry: &Entry) -> String {
 /// The entries, and one line per CLI call that failed. A failure used to become
 /// a fake row; it is now reported to the caller, which toasts it.
 fn load_entries(
+    machine: Option<&Machine>,
     scope: Scope,
     dir: Option<&str>,
     _disabled: &[String],
@@ -3601,9 +3799,10 @@ fn load_entries(
     let mut mcp_args = vec!["mcp".into(), "list".into()];
     mcp_args.extend(scope_args);
     mcp_args.push("--json".into());
-    let skills = ns_ui::run_tool("synca", &skills_args);
-    let mcps = ns_ui::run_tool("synca", &mcp_args);
-    let mut entries = Vec::new();
+    let skills = ns_ui::run_tool_on(machine, "synca", &skills_args);
+    let mcps = ns_ui::run_tool_on(machine, "synca", &mcp_args);
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut mains: Vec<(usize, String)> = Vec::new();
     match parse_rows::<SkillRow>("skill", &skills.stdout) {
         Ok((rows, skipped)) => {
             errors.extend(skipped);
@@ -3615,7 +3814,17 @@ fn load_entries(
                         item.content_hash.clone(),
                     )
                 }));
-                let tokens = skill_tokens(hub_path.as_deref(), &links);
+                let main = skill_main(hub_path.as_deref(), &links);
+                let tokens = match machine {
+                    None => main
+                        .and_then(|file| std::fs::metadata(file).ok())
+                        .map(|meta| meta.len() as usize / 4),
+                    // Sized below, all in one go.
+                    Some(_) => {
+                        mains.extend(main.map(|file| (entries.len(), file)));
+                        None
+                    }
+                };
                 let title = if row.display_name.is_empty() {
                     row.key.clone()
                 } else {
@@ -3693,6 +3902,12 @@ fn load_entries(
             if !mcps.stdout.trim().is_empty() || !mcps.ok {
                 errors.push(list_failure("mcp", &mcps));
             }
+        }
+    }
+    if let Some(machine) = machine {
+        let files: Vec<String> = mains.iter().map(|(_, file)| file.clone()).collect();
+        for ((index, _), size) in mains.iter().zip(remote::sizes(machine, &files)) {
+            entries[*index].tokens = size.map(|bytes| bytes as usize / 4);
         }
     }
     (entries, errors)
@@ -4789,7 +5004,7 @@ impl ns_ui::DevControl for SyncaWindow {
                 if request.get("name").and_then(|value| value.as_str()) == Some("workspace") {
                     self.show_place(Scope::Project, None, cx);
                 } else {
-                    self.show_place(Scope::User, engine::projects().1, cx);
+                    self.show_place(Scope::User, engine::projects(self.machine.as_ref()).1, cx);
                 }
                 Ok(serde_json::json!({ "scope": self.scope_name() }))
             }
@@ -4797,7 +5012,7 @@ impl ns_ui::DevControl for SyncaWindow {
                 // A real, read-only CLI failure: `--scope bogus` is rejected
                 // before synca touches any data.
                 let args = ["skills", "list", "--scope", "bogus", "--json"].map(String::from);
-                let result = ns_ui::run_tool("synca", &args);
+                let result = ns_ui::run_tool_on(self.machine.as_ref(), "synca", &args);
                 let line = list_failure("skills", &result);
                 self.status = "Load failed".into();
                 self.fail(line.clone(), cx);

@@ -501,6 +501,16 @@ cargo run --release
 
 It does everything through the CLI: browse the user scope or a project, install from a folder, Git, skills.sh or the MCP Registry, sync and remove after a dry-run, update and restore, and manage providers. [apps/synca-gpui/README.md](apps/synca-gpui/README.md) describes each screen. The repository `ns-gpui` is private, so building the window needs access to it. Releases carry it as a zip (see "Window app").
 
+### Other machines
+
+The picker at the top of the sidebar says which machine the window works on. It always starts on This Mac. **Add Machine…** takes an SSH alias or `user@host` and offers the aliases of `~/.ssh/config`.
+
+- It runs `/usr/bin/ssh` with your own config, keys, agent and known hosts. `ssh <machine>` must already work in Terminal without a password prompt, and its host key must be known: an unknown or changed key is refused, never accepted for you.
+- `synca` 0.11.0 or newer must be installed there. A missing or older one is refused with a message; nothing is installed or copied.
+- There is no server, no open port and no stored password. The list of names is `~/Library/Application Support/ns-apps/machines.json`, shared by Hearth, Synca, Promptscope and GN Drive.
+- What works there: skills, MCP servers, providers and projects: browse, install, sync, update, restore and remove, with the same plans and questions as here. Every one names the machine.
+- What stays here: choosing a folder in Finder (type its path instead) and Reveal in Finder. MCP servers are probed only when you ask. Hooks are command-line only, as on this Mac.
+
 Window state is stored in the macOS defaults domain `com.ngosangns.synca` (`synca.projects`, `synca.projectDir`, `synca.disabledProviders`, `synca.light`). The activity log is `~/Library/Application Support/synca/command-log.jsonl`. A disabled agent is excluded by passing `--agents` to every command. On macOS, unfiltered `doctor` reads `synca.disabledProviders` from the `synca-app` defaults domain, falling back to `com.ngosangns.synca` when absent; `--agents` overrides this preference. Other CLI commands do not read app preferences.
 
 ## Development builds with Forge

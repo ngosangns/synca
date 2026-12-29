@@ -1751,37 +1751,45 @@ fn normalize_disabled(disabled: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub fn projects() -> (Vec<String>, Option<String>) {
-    let paths = read_list("synca.projects");
-    let active = read_string("synca.projectDir").filter(|dir| paths.iter().any(|path| path == dir));
+/// Folders and provider switches belong to one machine. This Mac keeps the
+/// plain key.
+fn key_for(machine: Option<&ns_ui::Machine>, key: &str) -> String {
+    machine.map_or_else(|| key.to_string(), |machine| format!("{key}@{machine}"))
+}
+
+pub fn projects(machine: Option<&ns_ui::Machine>) -> (Vec<String>, Option<String>) {
+    let paths = read_list(&key_for(machine, "synca.projects"));
+    let active = read_string(&key_for(machine, "synca.projectDir"))
+        .filter(|dir| paths.iter().any(|path| path == dir));
     (paths, active)
 }
 
-pub fn save_projects(paths: &[String], active: Option<&str>) {
-    write_list("synca.projects", paths);
+pub fn save_projects(machine: Option<&ns_ui::Machine>, paths: &[String], active: Option<&str>) {
+    write_list(&key_for(machine, "synca.projects"), paths);
+    let key = key_for(machine, "synca.projectDir");
     match active {
-        Some(active) => write_string("synca.projectDir", active),
-        None => delete_key("synca.projectDir"),
+        Some(active) => write_string(&key, active),
+        None => delete_key(&key),
     }
 }
 
-pub fn disabled_providers() -> Vec<String> {
-    normalize_disabled(&read_list("synca.disabledProviders"))
+pub fn disabled_providers(machine: Option<&ns_ui::Machine>) -> Vec<String> {
+    normalize_disabled(&read_list(&key_for(machine, "synca.disabledProviders")))
 }
 
-pub fn save_disabled(ids: &[String]) {
-    write_list("synca.disabledProviders", ids);
+pub fn save_disabled(machine: Option<&ns_ui::Machine>, ids: &[String]) {
+    write_list(&key_for(machine, "synca.disabledProviders"), ids);
 }
 
 /// skills.sh provider ids toggled on in Settings beyond the six built-in sync
 /// targets. The CLI cannot sync or clear them yet; the choice is saved for
 /// when it learns how.
-pub fn enabled_providers() -> Vec<String> {
-    read_list("synca.enabledProviders")
+pub fn enabled_providers(machine: Option<&ns_ui::Machine>) -> Vec<String> {
+    read_list(&key_for(machine, "synca.enabledProviders"))
 }
 
-pub fn save_enabled(ids: &[String]) {
-    write_list("synca.enabledProviders", ids);
+pub fn save_enabled(machine: Option<&ns_ui::Machine>, ids: &[String]) {
+    write_list(&key_for(machine, "synca.enabledProviders"), ids);
 }
 
 pub fn sidebar_width() -> f32 {
