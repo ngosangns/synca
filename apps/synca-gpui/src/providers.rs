@@ -299,9 +299,12 @@ impl SyncaWindow {
         let seq = self.providers.seq;
         self.providers.status = Load::Loading;
         cx.notify();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let fetched = cx
-                .background_spawn(async move { run_parsed(args, engine::parse_providers) })
+                .background_spawn(async move {
+                    run_parsed(machine.as_ref(), args, engine::parse_providers)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.providers.seq != seq {
@@ -585,9 +588,9 @@ impl SyncaWindow {
             None => list.push(id.to_string()),
         }
         if managed {
-            engine::save_disabled(&self.disabled);
+            engine::save_disabled(self.machine.as_ref(), &self.disabled);
         } else {
-            engine::save_enabled(&self.enabled);
+            engine::save_enabled(self.machine.as_ref(), &self.enabled);
         }
         cx.notify();
     }

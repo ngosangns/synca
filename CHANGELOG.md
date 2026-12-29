@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Added:** the window works on your other machines. Pick one at the top of the sidebar to see, install, sync and remove skills, MCP servers and providers there, through your own SSH setup and the `synca` installed on it. Nothing is installed, no port is opened, and an unknown host key is refused.
+
 ## 0.11.1
 
 - **Window, faster:** moving between skills no longer reads each skill folder from disk again. The file tree and default preview are kept for the current list and reused when you return to a skill, and opening a skill reads its default file once instead of twice.

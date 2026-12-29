@@ -189,9 +189,12 @@ impl SyncaWindow {
             self.mcp_registry.status = Load::Loading;
         }
         cx.notify();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let page = cx
-                .background_spawn(async move { run_parsed(args, engine::parse_mcp_registry_list) })
+                .background_spawn(async move {
+                    run_parsed(machine.as_ref(), args, engine::parse_mcp_registry_list)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.mcp_registry.list_seq != seq {
@@ -251,10 +254,11 @@ impl SyncaWindow {
         match engine::mcp_registry_info_args(&name) {
             Ok(args) => {
                 self.mcp_registry.info = Load::Loading;
+                let machine = self.machine.clone();
                 cx.spawn(async move |this, cx| {
                     let info = cx
                         .background_spawn(async move {
-                            run_parsed(args, engine::parse_mcp_registry_info)
+                            run_parsed(machine.as_ref(), args, engine::parse_mcp_registry_info)
                         })
                         .await;
                     this.update(cx, |this, cx| {

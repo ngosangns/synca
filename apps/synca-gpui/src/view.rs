@@ -2,15 +2,16 @@
 //! the dialogs and the messages. Every control is a GPUI Kit part.
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
@@ -220,12 +221,12 @@ fn open_dialog(kind: Dialog, entity: gpui::Entity<SyncaWindow>, window: &mut Win
             Dialog::Install => {
                 let tab = this.onboarding.unwrap_or(InstallTab::Skill);
                 dialog
-                    .title("Install")
+                    .title(format!("Install{}", on_machine(this.machine.as_ref())))
                     .w(px((width - 32.).min(640.)))
                     .child(panes::install_dialog(this, tab, window, cx))
             }
             Dialog::Plan => dialog
-                .title("Plan")
+                .title(format!("Plan{}", on_machine(this.machine.as_ref())))
                 .w(px((width - 32.).min(560.)))
                 .child(panes::plan_body(this, window, cx)),
             Dialog::Ask => {
@@ -279,6 +280,39 @@ fn open_dialog(kind: Dialog, entity: gpui::Entity<SyncaWindow>, window: &mut Win
                 cx.notify();
             });
         })
+    });
+}
+
+/// Asks for a folder on the other machine. There is no file dialog for it.
+fn ask_remote_folder(this: &SyncaWindow, window: &mut Window, cx: &mut Context<SyncaWindow>) {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder("~/projects/app"));
+    let title = format!("Add Workspace{}", on_machine(this.machine.as_ref()));
+    let focus = input.clone();
+    let entity = cx.entity();
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let (entity, typed) = (entity.clone(), input.clone());
+        dialog
+            .title(title.clone())
+            .description(
+                v_flex()
+                    .gap_2()
+                    .child("The project folder on that machine.")
+                    .child(Input::new(&input)),
+            )
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text("Add")
+                    .ok_variant(ButtonVariant::Primary)
+                    .show_cancel(true),
+            )
+            .on_ok(move |_, _, cx| {
+                let text = typed.read(cx).value().to_string();
+                entity.update(cx, |this, cx| this.add_remote_project(text, cx));
+                true
+            })
+    });
+    window.defer(cx, move |window, cx| {
+        focus.update(cx, |input, cx| input.focus(window, cx));
     });
 }
 
@@ -500,6 +534,13 @@ impl SyncaWindow {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .pt_2()
+                    .child(self.machines.clone()),
+            )
+            .child(
                 div().flex_shrink_0().p_2().child(
                     TabBar::new("scope-tabs")
                         .segmented()
@@ -563,7 +604,7 @@ impl SyncaWindow {
         let full: SharedString = self
             .active_project
             .as_deref()
-            .map(ns_ui::display_path)
+            .map(|path| self.shown_path(path))
             .unwrap_or_else(|| "Choose a workspace folder".into())
             .into();
         let entity = cx.entity();
@@ -579,9 +620,13 @@ impl SyncaWindow {
             )
             .content(move |_, _, cx| {
                 let popover = cx.entity();
-                let (projects, active) = {
+                let (projects, active, here) = {
                     let window = entity.read(cx);
-                    (window.projects.clone(), window.active_project.clone())
+                    (
+                        window.projects.clone(),
+                        window.active_project.clone(),
+                        window.machine.is_none(),
+                    )
                 };
                 let mut panel = v_flex()
                     .id("workspace-panel")
@@ -617,11 +662,20 @@ impl SyncaWindow {
                                     .label(if parent.is_empty() {
                                         name.clone()
                                     } else {
-                                        format!("{name} · {}", ns_ui::display_path(&parent))
+                                        let parent = if here {
+                                            ns_ui::display_path(&parent)
+                                        } else {
+                                            parent
+                                        };
+                                        format!("{name} · {parent}")
                                     })
                                     .on_click(move |_, window, cx| {
                                         select.update(cx, |this, cx| {
-                                            engine::save_projects(&this.projects, Some(&pick));
+                                            engine::save_projects(
+                                                this.machine.as_ref(),
+                                                &this.projects,
+                                                Some(&pick),
+                                            );
                                             this.show_place(this.scope, Some(pick.clone()), cx);
                                         });
                                         popover.update(cx, |state, cx| state.dismiss(window, cx));
@@ -652,7 +706,11 @@ impl SyncaWindow {
                     .outline()
                     .icon(IconName::FolderPlus)
                     .tooltip("Add a workspace folder")
-                    .on_click(cx.listener(|_this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.machine.is_some() {
+                            ask_remote_folder(this, window, cx);
+                            return;
+                        }
                         let picked = cx.prompt_for_paths(PathPromptOptions {
                             files: false,
                             directories: true,
@@ -951,6 +1009,7 @@ fn row_menu(
     cx: &App,
 ) -> PopupMenu {
     let window = entity.read(cx);
+    let here = window.machine.is_none();
     let Some(entry) = window.entries.get(index) else {
         return menu;
     };
@@ -1062,11 +1121,13 @@ fn row_menu(
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                     }),
             )
-            .item(
-                PopupMenuItem::new("Reveal in Finder")
-                    .icon(IconName::FolderOpen)
-                    .on_click(move |_, _, _| ns_ui::reveal(&reveal)),
-            );
+            .when(here, |menu| {
+                menu.item(
+                    PopupMenuItem::new("Reveal in Finder")
+                        .icon(IconName::FolderOpen)
+                        .on_click(move |_, _, _| ns_ui::reveal(&reveal)),
+                )
+            });
     }
     menu
 }

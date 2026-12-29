@@ -16,7 +16,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
-use ns_ui::Tone;
+use ns_ui::{Machine, Tone};
 
 use crate::browser;
 use crate::detail;
@@ -155,10 +155,11 @@ enum Fetched {
 /// Runs the CLI and parses a successful answer. A failed exit keeps the
 /// message and hint the CLI printed.
 pub(crate) fn run_parsed<T>(
+    machine: Option<&Machine>,
     args: Vec<String>,
     parse: fn(&str) -> Result<T, String>,
 ) -> Result<T, String> {
-    let result = ns_ui::run_tool("synca", &args);
+    let result = ns_ui::run_tool_on(machine, "synca", &args);
     let text = result.text();
     if result.ok {
         parse(&text)
@@ -277,18 +278,20 @@ impl SyncaWindow {
             self.registry.status = Load::Loading;
         }
         cx.notify();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let fetched = cx
                 .background_spawn(async move {
                     if view == RegistryView::Official {
-                        run_parsed(args, engine::parse_official).map(Fetched::Official)
+                        run_parsed(machine.as_ref(), args, engine::parse_official)
+                            .map(Fetched::Official)
                     } else if view == RegistryView::Repo {
-                        run_parsed(args, engine::parse_discover)
+                        run_parsed(machine.as_ref(), args, engine::parse_discover)
                             .map(|found| Fetched::Page(engine::discovered_page(&repo, found)))
                     } else if view == RegistryView::Search {
-                        run_parsed(args, engine::parse_search).map(Fetched::Page)
+                        run_parsed(machine.as_ref(), args, engine::parse_search).map(Fetched::Page)
                     } else {
-                        run_parsed(args, engine::parse_browse).map(Fetched::Page)
+                        run_parsed(machine.as_ref(), args, engine::parse_browse).map(Fetched::Page)
                     }
                 })
                 .await;
@@ -369,9 +372,12 @@ impl SyncaWindow {
         match engine::registry_info_args(&id, true) {
             Ok(args) => {
                 self.registry.info = Load::Loading;
+                let machine = self.machine.clone();
                 cx.spawn(async move |this, cx| {
                     let info = cx
-                        .background_spawn(async move { run_parsed(args, engine::parse_info) })
+                        .background_spawn(async move {
+                            run_parsed(machine.as_ref(), args, engine::parse_info)
+                        })
                         .await;
                     this.update(cx, |this, cx| {
                         if this.registry.detail_seq != seq {
@@ -392,9 +398,12 @@ impl SyncaWindow {
         match engine::registry_audit_args(&id) {
             Ok(args) => {
                 self.registry.audit = Load::Loading;
+                let machine = self.machine.clone();
                 cx.spawn(async move |this, cx| {
                     let audits = cx
-                        .background_spawn(async move { run_parsed(args, engine::parse_audit) })
+                        .background_spawn(async move {
+                            run_parsed(machine.as_ref(), args, engine::parse_audit)
+                        })
                         .await;
                     this.update(cx, |this, cx| {
                         if this.registry.detail_seq != seq {
@@ -433,9 +442,12 @@ impl SyncaWindow {
         self.registry.prompt_busy = true;
         let seq = self.registry.detail_seq;
         cx.notify();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let prompt = cx
-                .background_spawn(async move { run_parsed(args, engine::parse_use) })
+                .background_spawn(
+                    async move { run_parsed(machine.as_ref(), args, engine::parse_use) },
+                )
                 .await;
             this.update(cx, |this, cx| {
                 if this.registry.detail_seq == seq {
