@@ -113,8 +113,15 @@ fn another_machine_is_read_and_changed_through_its_own_synca(cx: &mut TestAppCon
         asked.lines().all(|line| line.contains("--dry-run")),
         "{asked}"
     );
-    there.update(cx, |view, cx| view.apply_plan(cx));
+    // A plan asked for meanwhile ends first. The machine still cannot change
+    // under the command that writes.
+    there.update(cx, |view, cx| {
+        view.apply_plan(cx);
+        view.plan_sync(engine::Target::Skills, None, cx);
+        assert!(!view.may_leave(cx));
+    });
     settle(cx);
+    assert!(there.update(cx, |view, cx| view.may_leave(cx)));
     let applied = calls();
     assert!(
         applied

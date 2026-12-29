@@ -841,8 +841,8 @@ struct SyncaWindow {
     sidebar_width: f32,
     /// Bumped for every width change so only the latest save fires.
     sidebar_job: u64,
-    /// A command that can change files is running. Another machine waits.
-    changing: bool,
+    /// Commands that can change files and still run. Another machine waits.
+    changing: usize,
 }
 
 impl SyncaWindow {
@@ -1049,7 +1049,7 @@ impl SyncaWindow {
             providers_input,
             sidebar_width: engine::sidebar_width(),
             sidebar_job: 0,
-            changing: false,
+            changing: 0,
             machine,
         };
         ns_ui::set_light(window_state.light);
@@ -1089,10 +1089,10 @@ impl SyncaWindow {
     /// Another machine may open unless a command that changes files runs: its
     /// result would have nowhere to go.
     fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.changing {
+        if self.changing > 0 {
             self.fail("Wait for the running command, then switch.", cx);
         }
-        !self.changing
+        self.changing == 0
     }
 
     /// Fills the preview when the file is still the one on screen.
@@ -1857,7 +1857,8 @@ impl SyncaWindow {
         }
         self.busy = true;
         // A dry run changes nothing.
-        self.changing = !matches!(after, After::Plan(..));
+        let changes = usize::from(!matches!(after, After::Plan(..)));
+        self.changing += changes;
         cx.notify();
         let asked = self.place();
         let scope = self.scope_log();
@@ -1876,7 +1877,7 @@ impl SyncaWindow {
             let ok = result.ok;
             this.update(cx, |this, cx| {
                 this.busy = false;
-                this.changing = false;
+                this.changing -= changes;
                 this.load_activity();
                 match after {
                     After::Reload => {
@@ -2209,7 +2210,7 @@ impl SyncaWindow {
             disabled,
         } = plan.place.clone();
         self.applying = true;
-        self.changing = true;
+        self.changing += 1;
         self.busy = true;
         cx.notify();
         let log_path = engine::activity_path();
@@ -2231,7 +2232,7 @@ impl SyncaWindow {
                 .await;
             this.update(cx, |this, cx| {
                 this.applying = false;
-                this.changing = false;
+                this.changing -= 1;
                 this.busy = false;
                 this.route = Route::List;
                 this.load_activity();
@@ -2361,7 +2362,7 @@ impl SyncaWindow {
         let scope = self.scope_log();
         let path = engine::activity_path();
         let machine = self.machine.clone();
-        self.changing = true;
+        self.changing += 1;
         cx.spawn(async move |this, cx| {
             let (ok, total, failure) = cx
                 .background_spawn(async move {
@@ -2393,7 +2394,7 @@ impl SyncaWindow {
                 .await;
             this.update(cx, |this, cx| {
                 this.busy = false;
-                this.changing = false;
+                this.changing -= 1;
                 this.route = Route::List;
                 this.load_activity();
                 let score = format!("{ok}/{total} {done}");
