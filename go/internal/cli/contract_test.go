@@ -144,6 +144,8 @@ func TestEmbeddedSchemasAreValidJSON(t *testing.T) {
 		"mcp-registry-search.json",
 		"provider-clear.json",
 		"providers-list.json",
+		"reflect-list.json",
+		"reflect-plan.json",
 		"registry-audit.json",
 		"registry-browse.json",
 		"registry-info.json",

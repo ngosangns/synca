@@ -13,9 +13,9 @@ Do not edit `~/.synca/local/skills/synca` by hand. Edit this repo's `skills/sync
 
 Read-only: `skills list`, `skills search`, `skills browse`, `skills official`, `skills info`, `skills audit`, `skills use`, `skills discover`, `providers list`, `mcp list`, `mcp search`, `mcp browse`, `mcp info`, `hooks list`, `version`, `schema`, `doctor`, `skill check`, and any command with `--dry-run`. The bundled helpers `scripts/status.sh` and `scripts/plan.sh` are also read-only.
 
-Run a mutating command only when the user asked for that action in this task: `skills install`, `skills remove`, `skills update`, `skills restore`, `skills init`, `mcp add`, `mcp remove`, `mcp install`, `hooks add`, `hooks remove`, `hooks untrust`, `hooks sync`, `sync` without `--dry-run`, `provider clear`, `skill install`, `update`. Pass `--dry-run` first on the plan commands.
+Run a mutating command only when the user asked for that action in this task: `skills install`, `skills remove`, `skills update`, `skills restore`, `skills init`, `mcp add`, `mcp remove`, `mcp install`, `hooks add`, `hooks remove`, `hooks untrust`, `hooks sync`, `sync` without `--dry-run`, `reflect add`, `reflect sync`, `reflect remove`, `provider clear`, `skill install`, `update`. Pass `--dry-run` first on the plan commands.
 
-These are destructive and need `--yes` when stdin is not a TTY: `skills remove --purge`, `mcp remove`, `provider clear`, `sync` with `--on-conflict keep-source` or `keep-target`, and `hooks sync --on-conflict keep-source`. `provider clear` needs `--yes` even on a TTY. A dry-run does not need `--yes`.
+These are destructive and need `--yes` when stdin is not a TTY: `skills remove --purge`, `mcp remove`, `provider clear`, `sync` with `--on-conflict keep-source` or `keep-target`, `hooks sync --on-conflict keep-source`, `reflect remove`, and `reflect add|sync --on-conflict keep-source`. `provider clear` needs `--yes` even on a TTY. A dry-run does not need `--yes`.
 
 `skills remove <key> --agents a,b` and `mcp remove <name> --agents a,b --keep-hub` unlink one or more agents and keep the canonical copy; the next sync adds the links back. `--keep-hub` without `--agents` is a usage error.
 
@@ -107,6 +107,18 @@ synca skill check
 synca skill install
 ```
 
+Reflect one scope's setup into a bot folder and keep it fresh:
+
+```bash
+synca reflect add ~/.orca/bots/my-bot --dry-run
+synca reflect add ~/.orca/bots/my-bot
+synca reflect list
+synca reflect sync ~/.orca/bots/my-bot
+synca reflect remove ~/.orca/bots/my-bot --yes
+```
+
+`reflect add` mirrors the scope's skills (as links), MCP servers (into `<target>/.mcp.json`), instructions (a managed block in `<target>/AGENTS.md` from `~/.agents/AGENTS.md` or `<git-root>/AGENTS.md`) and approved hooks (into `<target>/.claude/settings.json`). Files the target already had are reported as `reflect_conflict_*` and left alone; `--on-conflict keep-source` overwrites them and needs `--yes` off a TTY. `--kinds skills,mcp,instructions,hooks` restricts the kinds. `reflect sync` re-runs one or every stored reflection after the source changed; `reflect remove` undoes only what reflect wrote. Never point reflect at a folder the user has not named.
+
 ## Debugging
 
 When a command fails or behaves oddly, rerun it with `--debug` (or `SYNCA_DEBUG=1`). Logs go to stderr only; `--json` on stdout is unchanged. `--verbose` is info, `--log-level off|error|warn|info|debug|trace` is explicit, and `--log-file PATH` / `SYNCA_LOG_FILE` also appends to a file (mode 0600, rotated at 5 MiB). Secrets are masked, but read a log before sharing it.
@@ -165,6 +177,7 @@ synca skills list|install|remove
 synca mcp list|add|remove|update|search|browse|info|install
 synca hooks list|add|remove|trust|untrust|sync
 synca sync skills|mcp|hooks|all [--dry-run] [--on-conflict skip|keep-source|keep-target] [--key name] [--agents a,b] [--yes] [--strict] [--no-hooks] [--json]
+synca reflect add|list|sync|remove [--scope user|project] [--kinds skills,mcp,instructions,hooks] [--on-conflict skip|keep-source|keep-target] [--yes] [--dry-run] [--json]
 synca provider clear <name> [--all-mcp] [--yes] [--dry-run] [--json]
 synca doctor [--scope --cwd --agents --json]
 synca skill install|check [--dest DIR] [--json]

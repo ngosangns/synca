@@ -31,6 +31,7 @@ var maxArgs = map[string]int{
 	"mcp info": 1, "mcp install": 1, "mcp import": 1,
 	"hooks add": 1, "hooks remove": 1, "hooks trust": 1, "hooks untrust": 1,
 	"provider clear": 1,
+	"reflect add":    1, "reflect sync": 1, "reflect remove": 1, "reflect list": 0,
 }
 
 // commandArgs finds the command in args, its flags and the arguments left over.

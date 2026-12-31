@@ -103,6 +103,7 @@ synca skills <list|install|remove> [flags]
 synca mcp <list|add|remove|update|probe|search|browse|info|install|export|import> [flags]
 synca hooks <list|add|remove|trust|untrust|sync> [flags]
 synca sync <skills|mcp|hooks|all> [flags]
+synca reflect <add|list|sync|remove> [flags]
 synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run --json]
 synca providers list [--scope --cwd --json]
 synca doctor [--scope --cwd --agents --json]
@@ -288,6 +289,24 @@ Action kinds for skills and MCP: `ensure_canonical_copy`, `symlink_skill`, `unli
 
 Never silent overwrite. A dry-run does not need `--yes`. `--agents` also limits which agent copies a conflict policy replaces.
 
+### Reflect
+
+Reflect mirrors one scope's agent setup into another folder on this machine — an Orca bot folder, say — and keeps it in sync from that source. The source stays canonical: skills become symlinks into the scope's homes, MCP servers go into `<target>/.mcp.json`, instructions become a managed block in `<target>/AGENTS.md`, and approved hub hooks are written to `<target>/.claude/settings.json`.
+
+```bash
+synca reflect add ~/.orca/bots/my-bot                      # user scope (default)
+synca reflect add ~/.orca/bots/my-bot --scope project      # from the repo's skills and AGENTS.md
+synca reflect add ~/.orca/bots/my-bot --kinds skills,mcp   # any of skills,mcp,instructions,hooks
+synca reflect list
+synca reflect sync ~/.orca/bots/my-bot                     # re-run after the source changed
+synca reflect sync                                         # every stored reflection
+synca reflect remove ~/.orca/bots/my-bot --yes
+```
+
+`add` plans first and applies in the same run; `--dry-run` prints the plan only. Files the target already had are never overwritten: a skill folder with its own content, a server synca has no record of writing, and an unterminated managed block are all reported as `reflect_conflict_*` and left alone (exit 0). `--on-conflict keep-source` overwrites them (with a backup) and needs `--yes` off a TTY. The bot's own files that Orca rewrites (`AGENTS.md`, `CLAUDE.md`, `bot.json`) keep everything outside the managed block, and the block survives their rewrites — the next `reflect sync` refreshes it.
+
+`add` stores the reflection in `~/.synca/reflections.json` (machine-local, never committed). `sync` re-runs one or all of them: skills added or removed at the source are linked and unlinked in the target, server updates are written, and a server the source dropped is removed again. `remove` undoes exactly what reflect wrote — its links, servers, block and hook entries go; every other file and byte stays. Off a TTY, `remove` and `reflect sync --on-conflict keep-source` exit 6 without `--yes`.
+
 ### Hooks
 
 Hooks are shell commands an agent runs on an event (before or after a tool, on prompt submit, on stop). Skills and MCP only copy data; a hook **runs code with your permissions**, so it is handled more strictly. The complete event/tool tables, JSON shapes and edit rules are in [`docs/hooks.md`](docs/hooks.md).
@@ -433,6 +452,8 @@ Secrets are masked as `[REDACTED]` before any line is written: `Authorization`/`
 | Hooks hub | `~/.agents/hooks.json` | not supported |
 
 Hook scripts live in `~/.agents/hooks/<id>/`. Hook state (trust, lock, backups) lives in `~/.local/state/synca/hooks/`.
+
+`reflect` keeps its manifest in `~/.synca/reflections.json`: one record per target folder with the scope, the source root, the kinds and the files reflect created whole. It is machine-local — target folders are absolute local paths, so it is never committed.
 
 Sync symlinks grok, devin, kiro, opencode, claude and cursor at the home that owns the skill. An agent dir that is itself a symlink to that home is left alone. A real skill directory with the same full tree becomes a symlink. A matching copy in the other home is removed. MCP writers translate to each agent's format (JSON, Grok TOML, OpenCode `mcp` key) and preserve existing **env and header values** on the target when the source lacks a key and the target is the same server.
 

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["reflections"],
+  "properties": {
+    "reflections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "scope", "source_root", "kinds", "created_at"],
+        "properties": {
+          "target": {"type": "string"},
+          "scope": {"enum": ["user", "project"]},
+          "source_root": {"type": "string"},
+          "kinds": {
+            "type": "array",
+            "items": {"enum": ["skills", "mcp", "instructions", "hooks"]}
+          },
+          "created_files": {"type": "array", "items": {"type": "string"}},
+          "created_at": {"type": "string"}
+        }
+      }
+    }
+  }
+}

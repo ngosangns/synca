@@ -714,6 +714,15 @@ func ApplyHooksPlan(plan *HooksPlan) ([]string, error) {
 	if hooksBasis(hub, trust) != plan.basis {
 		return nil, errors.New("the hooks or their approvals changed after the plan was made; nothing was written, run again")
 	}
+	return applyHooksPlanEdits(plan)
+}
+
+// applyHooksPlanEdits writes a hooks plan's edits without the hub basis check.
+// Reflect plans and applies its target file in one operation, so there is no
+// basis to re-verify; the per-file preHash check still guards every write. The
+// caller holds the write lock.
+func applyHooksPlanEdits(plan *HooksPlan) ([]string, error) {
+	var log []string
 	lock, err := LoadHookLock()
 	if err != nil {
 		return nil, err

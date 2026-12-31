@@ -220,6 +220,8 @@ func run(args []string) error {
 		return runHooks(rest)
 	case "sync":
 		return runSync(rest)
+	case "reflect":
+		return runReflect(rest)
 	case "provider":
 		return runProvider(rest)
 	case "providers":
@@ -255,6 +257,7 @@ USAGE:
   synca mcp <list|add|remove|update|probe|search|browse|info|install|export|import> [flags]
   synca hooks <list|add|remove|trust|untrust|sync> [flags]
   synca sync <skills|mcp|hooks|all> [flags]
+  synca reflect <add|list|sync|remove> [flags]
   synca provider clear <name> [--scope --cwd --all-mcp --yes --dry-run]
   synca providers list [--scope --cwd --json]
   synca doctor [--scope --cwd --json]
@@ -284,7 +287,7 @@ LOGGING (stderr only; stdout and --json are never touched):
 // helpHint names the help page that covers cmd.
 func helpHint(cmd string) string {
 	switch cmd {
-	case "skills", "mcp", "hooks", "sync", "provider", "providers", "doctor", "skill", "schema", "version":
+	case "skills", "mcp", "hooks", "sync", "reflect", "provider", "providers", "doctor", "skill", "schema", "version":
 		return "see: synca " + cmd + " --help"
 	}
 	return "see: synca help"
