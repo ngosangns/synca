@@ -43,7 +43,7 @@ synca sync skills --key X --dry-run --json
 ~/.synca/local/skills/synca/scripts/status.sh
 ```
 
-`doctor` exits 0 when clean and 8 when it finds drift, a dangling symlink, a missing link, or an MCP difference. `conflict_skill` in the sync plan means copies of X differ. `status.sh` also reports hook trust and pending state and exits 8 on doctor drift.
+`doctor` exits 0 when clean and 8 when it finds drift, a dangling symlink, a missing link, a duplicate (an agent that reads the shared `.agents/skills` folder and also holds the same skill in its own folder — Cursor, OpenCode and ZCode do), or an MCP difference. `conflict_skill` in the sync plan means copies of X differ. `status.sh` also reports hook trust and pending state and exits 8 on doctor drift.
 
 Review a plan without writing:
 
@@ -68,7 +68,7 @@ synca skills audit <owner/repo/skill> --json
 synca skills update --dry-run --json
 ```
 
-GitHub skills come from skills.sh with a `git clone` fallback. `sync skills` and `sync all` first restore remote skills missing on disk (`fetch_skill` actions); `--update` also refreshes changed ones and `--no-registry` skips the step. `skills list --json` marks each skill `origin: remote|local`. `skills official` and `skills browse --source` need `SKILLS_API_TOKEN` and exit 7 without it.
+GitHub skills come from skills.sh with a `git clone` fallback. `sync skills` and `sync all` first restore remote skills missing on disk (`fetch_skill` actions); `--update` also refreshes changed ones and `--no-registry` skips the step. `skills list --json` marks each skill `origin: remote|local`. `skills official` and `skills browse --source` need `SKILLS_API_TOKEN` and exit 7 without it. An installed skill is not linked into Cursor's or OpenCode's own skill folder: they read `.agents/skills` directly. Skills that live in `.synca/local/skills` are linked there.
 
 Find an MCP server in the official registry and install it for every agent:
 

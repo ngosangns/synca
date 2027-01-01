@@ -108,6 +108,28 @@ func ListProviders(scope Scope, cwd string) (*ProvidersDoc, error) {
 	return doc, nil
 }
 
+// hubReaders lists the managed agents whose provider row is universal: those
+// agents read the shared .agents/skills directory themselves, so a link in
+// their own directory would load that skill a second time.
+func hubReaders() map[AgentKind]bool {
+	readers := map[AgentKind]bool{}
+	var table providerTable
+	if err := json.Unmarshal(providersJSON, &table); err != nil {
+		return readers
+	}
+	for _, row := range table.Agents {
+		if !row.Universal || row.SyncaAgent == nil {
+			continue
+		}
+		for _, a := range AllAgents() {
+			if a.String() == *row.SyncaAgent {
+				readers[a] = true
+			}
+		}
+	}
+	return readers
+}
+
 func expandHome(p, home string) string {
 	if p == "~" {
 		return home

@@ -130,8 +130,15 @@ func PlanInstallSkill(scope Scope, cwd, sourceDir string, agentsFilter []AgentKi
 	plan.Actions = append(plan.Actions, ManageAction{
 		Kind: "copy_skill", From: sourceDir, To: canonSkill, SkillKey: key,
 	})
+	readers := hubReaders()
+	hub := InstalledSkillsDir(scope, cwd)
 	for _, r := range SkillRoots(scope, cwd) {
 		if pathsEqual(r.Path, canonical) || pathsEqual(r.Path, foreign) {
+			continue
+		}
+		// A hub reader loads an installed skill through .agents/skills already;
+		// a link in its own directory would load it twice.
+		if readers[r.Agent] && pathsEqual(canonical, hub) {
 			continue
 		}
 		if agentsFilter != nil && !agentIn(r.Agent, agentsFilter) {

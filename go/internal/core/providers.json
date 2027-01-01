@@ -606,7 +606,7 @@
    "name": "ZCode",
    "project_dir": ".zcode/skills",
    "global_dir": "~/.zcode/skills",
-   "universal": false,
+   "universal": true,
    "synca_agent": null
   },
   {

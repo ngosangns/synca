@@ -289,6 +289,8 @@ Action kinds for skills and MCP: `ensure_canonical_copy`, `symlink_skill`, `unli
 
 Never silent overwrite. A dry-run does not need `--yes`. `--agents` also limits which agent copies a conflict policy replaces.
 
+Some agents read the shared `.agents/skills` folder themselves — the ones the providers table marks `universal` (among synca's six: Cursor and OpenCode; also ZCode). A hub skill is already loaded there, so synca does not link those agents' own skill folders for it; that would load the skill twice. Skills whose canonical copy lives in `.synca/local/skills` still get links in those folders, because the hub does not serve them.
+
 ### Reflect
 
 Reflect mirrors one scope's agent setup into another folder on this machine — an Orca bot folder, say — and keeps it in sync from that source. The source stays canonical: skills become symlinks into the scope's homes, MCP servers go into `<target>/.mcp.json`, instructions become a managed block in `<target>/AGENTS.md`, and approved hub hooks are written to `<target>/.claude/settings.json`.
@@ -378,7 +380,7 @@ synca doctor
 synca doctor --json
 ```
 
-Read-only. Reports a real agent skill directory whose content differs from canonical, dangling symlinks, missing links in agent skill directories that exist, and MCP entries that differ between the hub and an agent config. Exit 0 when clean, 8 when anything differs. An agent with no skills directory or no MCP file is not reported. Pi and OMP are not inspected.
+Read-only. Reports a real agent skill directory whose content differs from canonical, dangling symlinks, missing links in agent skill directories that exist, MCP entries that differ between the hub and an agent config, and duplicates: a skill an agent loads twice because it reads the shared `.agents/skills` folder and its own skills folder also holds the same skill (a link into the folder, or a copy of one of its skills). The duplicate check covers agents synca does not manage, too — ZCode's `~/.zcode/skills`, say. Exit 0 when clean, 8 when anything differs. An agent with no skills directory or no MCP file is not reported. Pi and OMP are not inspected.
 
 ### Bundled skill
 

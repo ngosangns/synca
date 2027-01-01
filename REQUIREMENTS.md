@@ -4,6 +4,8 @@ The agent list below was amended when Pi and OMP were dropped. Existing Pi and O
 
 **Amendment 2027-01-01 — `reflect`.** New command group `synca reflect <add|list|sync|remove>`: mirror one scope's skills, MCP servers, instructions and hooks into another folder on this machine (an agent bot folder, say) and keep it in sync from that source. The source stays canonical; target entries are a symlink into a source home, a server entry synca recorded in `<target>/.mcp.json`, a managed block in `<target>/AGENTS.md`, or hook groups in `<target>/.claude/settings.json`. Files the target already had are never silently overwritten — they are reported as conflicts, and only `--on-conflict keep-source` (with `--yes` off a TTY) replaces them, after a backup. Reflections are stored machine-local in `~/.synca/reflections.json`; `remove` undoes only what reflect wrote.
 
+**Amendment 2027-01-02 — no duplicate loads.** An agent the providers table marks `universal` already reads the shared `.agents/skills` folder (among synca's agents: Cursor and OpenCode; ZCode too, whose row was corrected by observation). For a skill whose canonical copy lives in `.agents/skills`, synca therefore writes no link into those agents' own skill folders — a link there would load the skill twice. Skills whose canonical copy lives in `.synca/local/skills` still get those links, because the hub does not serve them. `doctor` reports existing duplicates: an agent loading a skill both from the shared folder and from its own folder, including agents synca does not manage.
+
 ## Goal
 CLI (macOS arm64 first) to **browse and sync skills + MCP configs + hooks** across coding agents. The window is `synca-gpui` in `apps/synca-gpui`.
 

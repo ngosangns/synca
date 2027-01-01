@@ -25,6 +25,15 @@
       "path": "/tmp/claude/skills/alpha"
     }
   ],
+  "duplicates": [
+    {
+      "agent": "zcode",
+      "skill": "alpha",
+      "path": "/tmp/zcode/skills/alpha",
+      "hub": "/tmp/agents/skills",
+      "reason": "links a skill in the shared folder the agent already reads"
+    }
+  ],
   "mcp": [
     {
       "agent": "kiro",

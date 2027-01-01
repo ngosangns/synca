@@ -11,10 +11,12 @@ func printDoctorHelp() {
   synca doctor [--scope user|project] [--cwd <dir>] [--agents <list>] [--json]
 
 Read-only. Reports skill drift (a real agent directory whose content differs
-from canonical), dangling symlinks, missing agent links, and MCP entries that
-differ between the hub and an agent. --agents limits findings to those agents;
-hub findings remain visible. Without --agents, macOS app disabled-provider
-preferences are honored when available. Exit 0 when clean, 8 when anything differs.
+from canonical), dangling symlinks, missing agent links, duplicates (a skill an
+agent loads twice because it reads the shared .agents/skills folder and its own
+skills folder also holds it), and MCP entries that differ between the hub and
+an agent. --agents limits findings to those agents; hub findings remain
+visible. Without --agents, macOS app disabled-provider preferences are honored
+when available. Exit 0 when clean, 8 when anything differs.
 `)
 }
 
@@ -60,7 +62,7 @@ func runDoctor(args []string) error {
 }
 
 func printDoctor(report *core.DoctorReport) {
-	n := len(report.Drift) + len(report.Dangling) + len(report.Missing) + len(report.MCP)
+	n := len(report.Drift) + len(report.Dangling) + len(report.Missing) + len(report.Duplicates) + len(report.MCP)
 	if n == 0 {
 		fmt.Printf("doctor %s: clean\n", report.Scope)
 		return
@@ -78,6 +80,9 @@ func printDoctor(report *core.DoctorReport) {
 	}
 	for _, item := range report.Missing {
 		fmt.Printf("missing %s %s %s\n", item.Agent, item.Skill, item.Path)
+	}
+	for _, item := range report.Duplicates {
+		fmt.Printf("duplicate %s %s %s: %s\n", item.Agent, item.Skill, item.Path, item.Reason)
 	}
 	for _, item := range report.MCP {
 		name := item.Server

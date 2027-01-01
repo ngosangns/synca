@@ -307,8 +307,16 @@ func preferMcp(p []McpPresence, hub string) *McpPresence {
 
 func skillSyncTargets(scope Scope, cwd, canonical, foreign string, agentsFilter []AgentKind) []agentPath {
 	var targets []agentPath
+	readers := hubReaders()
+	hub := InstalledSkillsDir(scope, cwd)
 	for _, r := range SkillRoots(scope, cwd) {
 		if pathsEqual(r.Path, canonical) || pathsEqual(r.Path, foreign) {
+			continue
+		}
+		// A hub reader already loads a hub skill through .agents/skills; a link
+		// in its own directory would load it twice. Local skills stay linked:
+		// the hub does not serve those.
+		if readers[r.Agent] && pathsEqual(canonical, hub) {
 			continue
 		}
 		if agentsFilter != nil && !agentIn(r.Agent, agentsFilter) {

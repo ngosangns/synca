@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["ok", "scope", "drift", "dangling", "missing", "mcp"],
+  "required": ["ok", "scope", "drift", "dangling", "missing", "duplicates", "mcp"],
   "properties": {
     "ok": {"type": "boolean"},
     "scope": {"enum": ["user", "project"]},
@@ -28,6 +28,21 @@
     "missing": {
       "type": "array",
       "items": {"$ref": "#/$defs/link"}
+    },
+    "duplicates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent", "skill", "path", "hub", "reason"],
+        "properties": {
+          "agent": {"type": "string"},
+          "skill": {"type": "string"},
+          "path": {"type": "string"},
+          "hub": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
     },
     "mcp": {
       "type": "array",

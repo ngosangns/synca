@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // DriftIssue is an agent skill copy that is a real directory and whose
@@ -35,14 +36,25 @@ type McpIssue struct {
 	Reason string `json:"reason"`
 }
 
+// DuplicateIssue is a skill an agent loads twice because it reads the shared
+// .agents/skills folder and its own skills folder also holds the same skill.
+type DuplicateIssue struct {
+	Agent  string `json:"agent"`
+	Skill  string `json:"skill"`
+	Path   string `json:"path"`
+	Hub    string `json:"hub"`
+	Reason string `json:"reason"`
+}
+
 // DoctorReport is the read-only result of Doctor. Empty slices are empty, not null.
 type DoctorReport struct {
-	OK       bool         `json:"ok"`
-	Scope    string       `json:"scope"`
-	Drift    []DriftIssue `json:"drift"`
-	Dangling []LinkIssue  `json:"dangling"`
-	Missing  []LinkIssue  `json:"missing"`
-	MCP      []McpIssue   `json:"mcp"`
+	OK         bool             `json:"ok"`
+	Scope      string           `json:"scope"`
+	Drift      []DriftIssue     `json:"drift"`
+	Dangling   []LinkIssue      `json:"dangling"`
+	Missing    []LinkIssue      `json:"missing"`
+	Duplicates []DuplicateIssue `json:"duplicates"`
+	MCP        []McpIssue       `json:"mcp"`
 }
 
 // Doctor compares canonical skills and the MCP hub with each agent.
@@ -52,11 +64,12 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 		return nil, fmt.Errorf("no project root for project scope")
 	}
 	report := &DoctorReport{
-		Scope:    scope.String(),
-		Drift:    []DriftIssue{},
-		Dangling: []LinkIssue{},
-		Missing:  []LinkIssue{},
-		MCP:      []McpIssue{},
+		Scope:      scope.String(),
+		Drift:      []DriftIssue{},
+		Dangling:   []LinkIssue{},
+		Missing:    []LinkIssue{},
+		Duplicates: []DuplicateIssue{},
+		MCP:        []McpIssue{},
 	}
 	skills := ScanSkills(scope, cwd)
 	canonByKey := map[string]SkillPresence{}
@@ -100,6 +113,8 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 			}
 		}
 	}
+	readers := hubReaders()
+	hub := InstalledSkillsDir(scope, cwd)
 	for _, skill := range skills {
 		canon, ok := canonByKey[skill.Key]
 		if !ok || canon.ContentHash == HashDangling || canon.ContentHash == "missing" {
@@ -113,6 +128,11 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 		foreign := SkillOriginalDir(scope, cwd, !skillIsRemote(skill.Origin))
 		for _, root := range SkillRoots(scope, cwd) {
 			if pathsEqual(root.Path, home) || pathsEqual(root.Path, foreign) || presentRoot[filepath.Clean(root.Path)] {
+				continue
+			}
+			// A hub reader loads a hub skill without a link in its own folder;
+			// that link missing is not an issue.
+			if readers[root.Agent] && pathsEqual(home, hub) {
 				continue
 			}
 			if rootAliasesCanonical(root.Path, home) {
@@ -129,6 +149,7 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 			})
 		}
 	}
+	report.Duplicates = duplicateIssues(scope, cwd)
 	report.MCP = doctorMCP(scope, cwd)
 	if len(filters) > 0 && filters[0] != nil {
 		allowed := func(name string) bool {
@@ -155,6 +176,13 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 			}
 		}
 		report.Missing = missing
+		duplicates := report.Duplicates[:0]
+		for _, item := range report.Duplicates {
+			if allowed(item.Agent) {
+				duplicates = append(duplicates, item)
+			}
+		}
+		report.Duplicates = duplicates
 		mcp := report.MCP[:0]
 		for _, item := range report.MCP {
 			if allowed(item.Agent) {
@@ -181,6 +209,12 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 		}
 		return report.Missing[i].Skill < report.Missing[j].Skill
 	})
+	sort.Slice(report.Duplicates, func(i, j int) bool {
+		if report.Duplicates[i].Agent != report.Duplicates[j].Agent {
+			return report.Duplicates[i].Agent < report.Duplicates[j].Agent
+		}
+		return report.Duplicates[i].Path < report.Duplicates[j].Path
+	})
 	sort.Slice(report.MCP, func(i, j int) bool {
 		if report.MCP[i].Agent != report.MCP[j].Agent {
 			return report.MCP[i].Agent < report.MCP[j].Agent
@@ -190,8 +224,84 @@ func Doctor(scope Scope, cwd string, filters ...[]AgentKind) (*DoctorReport, err
 		}
 		return report.MCP[i].Reason < report.MCP[j].Reason
 	})
-	report.OK = len(report.Drift) == 0 && len(report.Dangling) == 0 && len(report.Missing) == 0 && len(report.MCP) == 0
+	report.OK = len(report.Drift) == 0 && len(report.Dangling) == 0 && len(report.Missing) == 0 && len(report.Duplicates) == 0 && len(report.MCP) == 0
 	return report, nil
+}
+
+// underPath reports whether child is dir or lives inside it.
+func underPath(child, dir string) bool {
+	child, dir = filepath.Clean(child), filepath.Clean(dir)
+	if child == dir {
+		return true
+	}
+	return strings.HasPrefix(child, dir+string(filepath.Separator))
+}
+
+// duplicateIssues reports skills an agent loads twice: the agent reads the
+// shared .agents/skills folder and its own skills folder also holds the same
+// skill (a link into the folder, or a copy of one of its skills). This covers
+// agents synca does not manage, like ZCode, whose folder nothing else scans.
+func duplicateIssues(scope Scope, cwd string) []DuplicateIssue {
+	hub := InstalledSkillsDir(scope, cwd)
+	if hub == "" {
+		return []DuplicateIssue{}
+	}
+	doc, err := ListProviders(scope, cwd)
+	if err != nil {
+		return []DuplicateIssue{}
+	}
+	hubNames := map[string]bool{}
+	if entries, err := os.ReadDir(hub); err == nil {
+		for _, e := range entries {
+			hubNames[e.Name()] = true
+		}
+	}
+	hubReal := physicalPath(hub)
+	var issues []DuplicateIssue
+	for _, p := range doc.Providers {
+		if !p.Universal || p.Path == nil || pathsEqual(*p.Path, hub) {
+			continue
+		}
+		entries, err := os.ReadDir(*p.Path)
+		if err != nil {
+			continue
+		}
+		agent := p.ID
+		if p.SyncaAgent != nil {
+			agent = *p.SyncaAgent
+		}
+		for _, e := range entries {
+			if isSyncaTemp(e.Name()) || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			path := filepath.Join(*p.Path, e.Name())
+			if _, err := os.Stat(filepath.Join(path, "SKILL.md")); err != nil {
+				continue
+			}
+			if e.Type()&os.ModeSymlink != 0 {
+				if dest, ok := linkDestination(path); ok && underPath(physicalPath(dest), hubReal) {
+					issues = append(issues, DuplicateIssue{
+						Agent: agent, Skill: e.Name(), Path: path, Hub: hub,
+						Reason: "links a skill in the shared folder the agent already reads",
+					})
+				}
+				continue
+			}
+			if hubNames[e.Name()] {
+				reason := "copies a skill in the shared folder the agent already reads (content differs)"
+				if sameTree(path, filepath.Join(hub, e.Name())) {
+					reason = "copies a skill in the shared folder the agent already reads"
+				}
+				issues = append(issues, DuplicateIssue{
+					Agent: agent, Skill: e.Name(), Path: path, Hub: hub, Reason: reason,
+				})
+			}
+		}
+	}
+	if issues == nil {
+		return []DuplicateIssue{}
+	}
+	return issues
 }
 
 func linkTarget(p SkillPresence) string {
